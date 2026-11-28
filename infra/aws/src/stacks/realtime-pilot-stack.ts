@@ -48,7 +48,7 @@ export class RealtimePilotStack extends Stack {
     })
     const cluster = new ecs.Cluster(this, 'RealtimeCluster', {
       clusterName: `common-arcade-${props.stage}`,
-      containerInsightsV2: ecs.ContainerInsights.ENABLED,
+      containerInsightsV2: ecs.ContainerInsights.DISABLED,
       vpc,
     })
     const image = new DockerImageAsset(this, 'LocalStackImage', {
