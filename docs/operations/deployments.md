@@ -12,6 +12,23 @@ role through GitHub OIDC and targets a protected GitHub environment.
 Vercel previews come from the Git integration. Production promotion remains
 protected in Vercel until the web surface has a verified control API endpoint.
 
+## Staging realtime tests
+
+The staging realtime task and its load balancer are provisioned only while
+staging realtime is enabled. The same public URL returns
+`503 staging_realtime_paused` while asleep. The wake operation waits for
+CloudFront and the task's `/healthz` endpoint before handing off to a test.
+
+With AWS credentials for the staging stack, run a test and shut down the
+runtime when the test exits.
+
+```sh
+scripts/staging-realtime.sh run -- sh -c 'curl -fsS "$ARCADE_STAGING_URL/healthz"'
+```
+
+For a shared manual session, use `scripts/staging-realtime.sh wake`, then run
+`scripts/staging-realtime.sh sleep` after the last tester is done.
+
 ## Web Analytics
 
 The web app mounts `@vercel/analytics/next` once in its root layout to track page

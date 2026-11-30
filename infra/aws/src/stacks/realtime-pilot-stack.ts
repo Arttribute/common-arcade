@@ -1,6 +1,10 @@
 import {
+  Aws,
+  CfnCondition,
   CfnOutput,
+  CfnParameter,
   Duration,
+  Fn,
   IgnoreMode,
   Stack,
   type StackProps,
@@ -11,6 +15,11 @@ import * as patterns from 'aws-cdk-lib/aws-ecs-patterns'
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
 import type { ITable } from 'aws-cdk-lib/aws-dynamodb'
+import type {
+  CfnListener,
+  CfnLoadBalancer,
+  CfnTargetGroup,
+} from 'aws-cdk-lib/aws-elasticloadbalancingv2'
 import * as logs from 'aws-cdk-lib/aws-logs'
 import { DockerImageAsset, Platform } from 'aws-cdk-lib/aws-ecr-assets'
 import type { Construct } from 'constructs'
@@ -147,6 +156,10 @@ export class RealtimePilotStack extends Stack {
       },
     )
 
+    const stagingAwake =
+      props.stage === 'staging'
+        ? this.configureStagingRuntime(service, distribution, cfnService)
+        : undefined
     const publicBaseUrl = `https://${distribution.distributionDomainName}`
     this.publicBaseUrl = publicBaseUrl
     const realtimeUrl = `wss://${distribution.distributionDomainName}/realtime`
@@ -160,11 +173,13 @@ export class RealtimePilotStack extends Stack {
     )
 
     new CfnOutput(this, 'PilotHttpUrl', {
+      condition: stagingAwake,
       value: `http://${service.loadBalancer.loadBalancerDnsName}`,
       description:
         'Development-only ALB endpoint; add managed TLS before staging.',
     })
     new CfnOutput(this, 'PilotRealtimeUrl', {
+      condition: stagingAwake,
       value: `ws://${service.loadBalancer.loadBalancerDnsName}/realtime`,
       description: 'Development-only WebSocket endpoint.',
     })
@@ -176,5 +191,75 @@ export class RealtimePilotStack extends Stack {
       value: realtimeUrl,
       description: 'CloudFront WSS endpoint for the development pilot.',
     })
+  }
+
+  private configureStagingRuntime(
+    service: patterns.ApplicationLoadBalancedFargateService,
+    distribution: cloudfront.Distribution,
+    cfnService: ecs.CfnService,
+  ): CfnCondition {
+    const enabled = new CfnParameter(this, 'StagingRealtimeEnabled', {
+      type: 'String',
+      allowedValues: ['true', 'false'],
+      default: 'false',
+      description:
+        'Run the staging realtime task and load balancer for testing.',
+    })
+    const awake = new CfnCondition(this, 'StagingRealtimeAwake', {
+      expression: Fn.conditionEquals(enabled.valueAsString, 'true'),
+    })
+    const loadBalancer = service.loadBalancer.node
+      .defaultChild as CfnLoadBalancer
+    const listener = service.listener.node.defaultChild as CfnListener
+    const targetGroup = service.targetGroup.node.defaultChild as CfnTargetGroup
+    for (const resource of [loadBalancer, listener, targetGroup, cfnService]) {
+      resource.cfnOptions.condition = awake
+    }
+    for (const output of service.node.findAll()) {
+      if (output instanceof CfnOutput) output.condition = awake
+    }
+
+    const asleepResponse = new cloudfront.Function(
+      this,
+      'StagingAsleepResponse',
+      {
+        runtime: cloudfront.FunctionRuntime.JS_2_0,
+        code: cloudfront.FunctionCode.fromInline(`
+function handler() {
+  return {
+    statusCode: 503,
+    statusDescription: 'Staging realtime is paused',
+    headers: {
+      'content-type': { value: 'application/json' },
+      'cache-control': { value: 'no-store' },
+      'retry-after': { value: '60' }
+    },
+    body: '{"code":"staging_realtime_paused"}'
+  };
+}
+`),
+      },
+    )
+    const cfnDistribution = distribution.node
+      .defaultChild as cloudfront.CfnDistribution
+    // CloudFront requires an origin even when the viewer function answers all requests.
+    cfnDistribution.addPropertyOverride(
+      'DistributionConfig.Origins.0.DomainName',
+      Fn.conditionIf(
+        awake.logicalId,
+        service.loadBalancer.loadBalancerDnsName,
+        Fn.sub('s3.${AWS::Region}.${AWS::URLSuffix}'),
+      ),
+    )
+    cfnDistribution.addPropertyOverride(
+      'DistributionConfig.DefaultCacheBehavior.FunctionAssociations',
+      Fn.conditionIf(awake.logicalId, Aws.NO_VALUE, [
+        {
+          EventType: 'viewer-request',
+          FunctionARN: asleepResponse.functionArn,
+        },
+      ]),
+    )
+    return awake
   }
 }
