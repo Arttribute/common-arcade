@@ -292,6 +292,7 @@ export class PaymentStack extends Stack {
     const url = `https://${distribution.distributionDomainName}`
     if (
       props.stage === 'development' &&
+      this.region === 'eu-west-1' &&
       props.vpcName === 'CommonArcade-development-RealtimePilot/RealtimeVpc'
     ) {
       configureArcadeOrigin(this, service.loadBalancer, distribution)

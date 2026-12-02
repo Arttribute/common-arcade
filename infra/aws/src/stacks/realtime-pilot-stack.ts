@@ -7,6 +7,7 @@ import {
   Fn,
   IgnoreMode,
   Stack,
+  Token,
   type StackProps,
 } from 'aws-cdk-lib'
 import * as ec2 from 'aws-cdk-lib/aws-ec2'
@@ -164,7 +165,11 @@ export class RealtimePilotStack extends Stack {
       props.stage === 'staging'
         ? this.configureStagingRuntime(service, distribution, cfnService)
         : undefined
-    if (props.stage === 'development') {
+    if (
+      props.stage === 'development' &&
+      this.region === 'eu-west-1' &&
+      !Token.isUnresolved(this.account)
+    ) {
       configureArcadeOrigin(
         this,
         service.loadBalancer,
