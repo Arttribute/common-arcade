@@ -25,6 +25,7 @@ import { DockerImageAsset, Platform } from 'aws-cdk-lib/aws-ecr-assets'
 import type { Construct } from 'constructs'
 import { resolve } from 'node:path'
 import type { DeploymentStage } from '../config.js'
+import { addArcadeOriginIpv6Network, configureArcadeOrigin } from './arcade-origin.js'
 
 export interface RealtimePilotStackProps extends StackProps {
   readonly table: ITable
@@ -160,6 +161,15 @@ export class RealtimePilotStack extends Stack {
       props.stage === 'staging'
         ? this.configureStagingRuntime(service, distribution, cfnService)
         : undefined
+    if (props.stage === 'development') {
+      configureArcadeOrigin(
+        this,
+        service.loadBalancer,
+        distribution,
+        'ipv6-only',
+        addArcadeOriginIpv6Network(this, vpc),
+      )
+    }
     const publicBaseUrl = `https://${distribution.distributionDomainName}`
     this.publicBaseUrl = publicBaseUrl
     const realtimeUrl = `wss://${distribution.distributionDomainName}/realtime`

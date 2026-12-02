@@ -19,6 +19,7 @@ import type { Construct } from 'constructs'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { DeploymentStage } from '../config.js'
+import { configureArcadeOrigin } from './arcade-origin.js'
 
 export interface PaymentStackProps extends StackProps {
   stage: DeploymentStage
@@ -289,6 +290,9 @@ export class PaymentStack extends Stack {
       priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
     })
     const url = `https://${distribution.distributionDomainName}`
+    if (props.stage === 'development' && props.vpcName) {
+      configureArcadeOrigin(this, service.loadBalancer, distribution, 'ipv6-origin')
+    }
     container.addEnvironment('ARCADE_PAYMENT_DOMAIN', url)
     new CfnOutput(this, 'PaymentUrl', { value: url })
     new CfnOutput(this, 'ClusterName', { value: cluster.clusterName })
