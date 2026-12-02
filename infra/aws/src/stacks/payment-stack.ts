@@ -291,7 +291,7 @@ export class PaymentStack extends Stack {
     })
     const url = `https://${distribution.distributionDomainName}`
     if (props.stage === 'development' && props.vpcName) {
-      configureArcadeOrigin(this, service.loadBalancer, distribution, 'ipv6-origin')
+      configureArcadeOrigin(this, service.loadBalancer, distribution, 'ipv6-only')
     }
     container.addEnvironment('ARCADE_PAYMENT_DOMAIN', url)
     new CfnOutput(this, 'PaymentUrl', { value: url })
