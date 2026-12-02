@@ -25,7 +25,10 @@ import { DockerImageAsset, Platform } from 'aws-cdk-lib/aws-ecr-assets'
 import type { Construct } from 'constructs'
 import { resolve } from 'node:path'
 import type { DeploymentStage } from '../config.js'
-import { addArcadeOriginIpv6Network, configureArcadeOrigin } from './arcade-origin.js'
+import {
+  addArcadeOriginIpv6Network,
+  configureArcadeOrigin,
+} from './arcade-origin.js'
 
 export interface RealtimePilotStackProps extends StackProps {
   readonly table: ITable
@@ -166,7 +169,6 @@ export class RealtimePilotStack extends Stack {
         this,
         service.loadBalancer,
         distribution,
-        'ipv6-only',
         addArcadeOriginIpv6Network(this, vpc),
       )
     }

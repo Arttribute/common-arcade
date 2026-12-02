@@ -290,8 +290,11 @@ export class PaymentStack extends Stack {
       priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
     })
     const url = `https://${distribution.distributionDomainName}`
-    if (props.stage === 'development' && props.vpcName) {
-      configureArcadeOrigin(this, service.loadBalancer, distribution, 'ipv6-only')
+    if (
+      props.stage === 'development' &&
+      props.vpcName === 'CommonArcade-development-RealtimePilot/RealtimeVpc'
+    ) {
+      configureArcadeOrigin(this, service.loadBalancer, distribution)
     }
     container.addEnvironment('ARCADE_PAYMENT_DOMAIN', url)
     new CfnOutput(this, 'PaymentUrl', { value: url })
