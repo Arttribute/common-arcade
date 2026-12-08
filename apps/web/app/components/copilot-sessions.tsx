@@ -399,7 +399,11 @@ export function CopilotReview({
             ['pending', 'applying', 'failed'].includes(change.status),
         )
         .map((change) => (
-          <details key={change.id} className="copilot-change">
+          <details
+            key={change.id}
+            className="copilot-change"
+            open={change.tool === 'arcade_generate_asset' ? true : undefined}
+          >
             <summary>
               {change.tool === 'arcade_publish_game'
                 ? 'Review publication'
@@ -408,15 +412,21 @@ export function CopilotReview({
                   : 'Review proposed change'}{' '}
               · revision {change.baseRevision}
             </summary>
-            {change.tool === 'arcade_generate_asset' && (
-              <p className="studio-help">
-                Creates one image using credits. Medium quality is the default.
-                Image generation is limited to two images and $0.25 estimated
-                provider cost per build unless the deployment is configured
-                otherwise. Final charges use reported usage.
-              </p>
+            {change.tool === 'arcade_generate_asset' ? (
+              <>
+                <p>
+                  {typeof (change.args as { prompt?: unknown })?.prompt ===
+                  'string'
+                    ? (change.args as { prompt: string }).prompt
+                    : 'Create the requested artwork.'}
+                </p>
+                <p className="studio-help">
+                  Creates one image using Commons credits.
+                </p>
+              </>
+            ) : (
+              <pre>{JSON.stringify(change.args, null, 2)}</pre>
             )}
-            <pre>{JSON.stringify(change.args, null, 2)}</pre>
             {change.status === 'failed' && (
               <p role="alert" className="error-text">
                 {errorMessage(
@@ -446,7 +456,11 @@ export function CopilotReview({
                 onClick={() => void review(change, 'approve')}
               >
                 <Check size={14} />
-                {applying === change.id ? 'Reviewing…' : 'Approve'}
+                {applying === change.id
+                  ? 'Reviewing…'
+                  : change.tool === 'arcade_generate_asset'
+                    ? 'Create image'
+                    : 'Approve'}
               </button>
               <button
                 disabled={disabled || change.status === 'applying'}
