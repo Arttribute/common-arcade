@@ -252,6 +252,184 @@
   font-size: 12px;
   line-height: 1.7;
 }
+.studio-asset-add {
+  min-height: 220px;
+  border-radius: 14px;
+  outline: 2px solid transparent;
+  outline-offset: 8px;
+}
+.studio-asset-add.is-dragging {
+  outline-color: var(--ink);
+  background: var(--sunken);
+}
+.studio-asset-add-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.studio-asset-add-controls.is-empty {
+  min-height: 280px;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 18px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+}
+.studio-asset-add-controls > svg {
+  color: var(--ink-subtle);
+}
+.studio-asset-add-controls h3 {
+  margin: 3px 0 0;
+  font-size: 18px;
+  font-weight: 500;
+}
+.studio-asset-add-controls p {
+  margin: 0 0 8px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+.studio-asset-add-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.arcade .studio-asset-add button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+.arcade .studio-asset-add button:hover:not(:disabled) {
+  background: var(--sunken);
+}
+.arcade .studio-asset-add button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.arcade .studio-asset-add button:focus-visible,
+.arcade .studio-asset-add select:focus-visible,
+.arcade .studio-asset-add textarea:focus-visible {
+  outline: 2px solid var(--ink-muted);
+  outline-offset: 3px;
+}
+.arcade .studio-asset-add .studio-asset-upload,
+.arcade .studio-asset-generate button[type='submit'] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+.arcade .studio-asset-add .studio-asset-upload:hover:not(:disabled),
+.arcade .studio-asset-generate button[type='submit']:hover:not(:disabled) {
+  background: var(--ink-muted);
+}
+.studio-asset-add-controls > small,
+.studio-asset-generate > small {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.6;
+}
+.studio-asset-generate {
+  max-width: 520px;
+  margin: 0 0 22px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+}
+.studio-asset-generate > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.studio-asset-generate strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+.arcade .studio-asset-generate header button {
+  min-height: 28px;
+  padding: 5px;
+  border: 0;
+  background: transparent;
+}
+.arcade .studio-asset-generate label {
+  display: block;
+  margin: 0 0 8px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.arcade .studio-asset-generate textarea {
+  display: block;
+  width: 100%;
+  min-height: 90px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.studio-asset-generate-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0;
+}
+.arcade .studio-asset-generate-footer label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.arcade .studio-asset-generate select {
+  max-width: 150px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+}
+.studio-asset-add-status,
+.studio-asset-add-error {
+  margin: 14px 0 20px;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-line;
+}
+.studio-asset-add-status {
+  color: var(--ink-muted);
+}
+.studio-asset-add-error {
+  color: #b42318;
+}
+@media (max-width: 600px) {
+  .studio-asset-add-buttons {
+    width: 100%;
+  }
+  .arcade .studio-asset-add-buttons button {
+    min-height: 44px;
+    flex: 1 1 130px;
+  }
+  .studio-asset-generate {
+    padding: 14px;
+  }
+}
 .studio-asset-stage {
   min-width: 0;
   min-height: 0;

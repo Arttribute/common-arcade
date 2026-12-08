@@ -254,7 +254,8 @@ export function StudioArtifactPicker({
         ))}
         <hr />
         <button onClick={() => choose('assets')}>
-          <Images size={16} /> All assets <small>{assets.length}</small>
+          <Images size={16} /> {assets.length ? 'All assets' : 'Add assets'}{' '}
+          <small>{assets.length}</small>
         </button>
         <button onClick={() => choose('code')}>
           <Code2 size={16} /> Game source

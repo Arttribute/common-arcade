@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { arcade, ArcadeApiError } from '../../lib/api'
 import type { GameAsset } from '../../lib/game-assets'
 const EMPTY_ASSETS: GameAsset[] = []
@@ -9,6 +9,8 @@ export function useProjectAssets(
   revision?: number,
   refreshKey?: number,
 ) {
+  const currentProjectId = useRef(projectId)
+  currentProjectId.current = projectId
   const [bundle, setBundle] = useState<{
     projectId?: string
     assets: GameAsset[]
@@ -56,5 +58,17 @@ export function useProjectAssets(
         : current,
     )
   }
-  return { assets, loading, error, remove }
+  function add(targetProjectId: string, asset: GameAsset) {
+    if (currentProjectId.current !== targetProjectId) return
+    setBundle((current) => ({
+      projectId: targetProjectId,
+      assets: [
+        ...(current.projectId === targetProjectId ? current.assets : []).filter(
+          (item) => item.id !== asset.id,
+        ),
+        asset,
+      ],
+    }))
+  }
+  return { assets, loading, error, remove, add }
 }

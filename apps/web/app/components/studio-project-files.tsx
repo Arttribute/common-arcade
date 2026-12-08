@@ -10,6 +10,10 @@ import {
   Search,
 } from 'lucide-react'
 import type { GameAsset } from '../../lib/game-assets'
+import {
+  StudioAssetActions,
+  type StudioAssetActionsProps,
+} from './studio-asset-actions'
 
 export const assetRoleName = (asset: GameAsset) =>
   ({
@@ -104,7 +108,7 @@ export function StudioProjectFiles({
           ))}
         {!loading && !error && !assets.length && (
           <p className="studio-file-empty">
-            Add artwork or sound in the chat, then choose how to use it.
+            No artwork or sound has been added yet.
           </p>
         )}
         {!!assets.length && !assets.some((a) => matches(a.name)) && (
@@ -154,12 +158,42 @@ export function StudioAssetGallery({
   loading,
   error,
   onOpen,
+  actions,
 }: {
   assets: GameAsset[]
   loading: boolean
   error: string
   onOpen: (id: string) => void
+  actions?: StudioAssetActionsProps
 }) {
+  const content =
+    loading && !assets.length ? (
+      <p role="status">
+        <Loader2 size={15} className="spin" /> Loading assets
+      </p>
+    ) : !assets.length ? (
+      actions ? null : (
+        <div className="studio-assets-empty">
+          <ImageIcon size={32} strokeWidth={1.25} />
+          <h3>No assets yet</h3>
+          <p>Artwork and sound for this game will appear here.</p>
+        </div>
+      )
+    ) : (
+      <div className="studio-assets-grid">
+        {assets.map((asset) => (
+          <button
+            key={asset.id}
+            onClick={() => onOpen(asset.id)}
+            title={`Open ${asset.name}`}
+          >
+            <AssetThumb asset={asset} />
+            <strong>{asset.name}</strong>
+            <small>{assetRoleName(asset)}</small>
+          </button>
+        ))}
+      </div>
+    )
   return (
     <section
       className="studio-asset-gallery"
@@ -171,38 +205,17 @@ export function StudioAssetGallery({
         <Images size={19} />
         <div>
           <h2>Project assets</h2>
-          <p>Artwork and sound used in your game.</p>
+          <p>Artwork and sound for your game.</p>
         </div>
         <span>{assets.length}</span>
       </header>
       {error && <p role="alert">{error}</p>}
-      {loading && !assets.length ? (
-        <p role="status">
-          <Loader2 size={15} className="spin" /> Loading assets
-        </p>
-      ) : !assets.length ? (
-        <div className="studio-assets-empty">
-          <ImageIcon size={32} strokeWidth={1.25} />
-          <h3>Make it your own</h3>
-          <p>
-            Drop an image or sound into the chat and choose a role. Your saved
-            assets will appear here.
-          </p>
-        </div>
+      {actions ? (
+        <StudioAssetActions {...actions} empty={!assets.length}>
+          {content}
+        </StudioAssetActions>
       ) : (
-        <div className="studio-assets-grid">
-          {assets.map((asset) => (
-            <button
-              key={asset.id}
-              onClick={() => onOpen(asset.id)}
-              title={`Open ${asset.name}`}
-            >
-              <AssetThumb asset={asset} />
-              <strong>{asset.name}</strong>
-              <small>{assetRoleName(asset)}</small>
-            </button>
-          ))}
-        </div>
+        content
       )}
     </section>
   )
