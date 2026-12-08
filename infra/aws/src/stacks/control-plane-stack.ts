@@ -45,7 +45,6 @@ export class ControlPlaneStack extends Stack {
         ARCADE_COMMONS_DELEGATES:
           'svc_agent_commons,cc_RBRUmRW_xuLlvomCG-G8rviasnt2jyAJ',
         ARCADE_REALTIME_CONTROL_URL: props.realtimeControlUrl,
-        ARCADE_PUBLIC_BASE_URL: 'https://arcade.agentcommons.io/api/arcade',
       },
       handler: 'handler',
       memorySize: 512,
@@ -91,6 +90,14 @@ export class ControlPlaneStack extends Stack {
       apiName: `common-arcade-control-${props.stage}`,
       createDefaultStage: true,
     })
+    // Staging assets must stay in staging's store and API. The development
+    // stack serves the public Arcade domain during the bootstrap period.
+    handler.addEnvironment(
+      'ARCADE_PUBLIC_BASE_URL',
+      props.stage === 'staging'
+        ? api.apiEndpoint
+        : 'https://arcade.agentcommons.io/api/arcade',
+    )
     api.addRoutes({
       path: '/{proxy+}',
       methods: [apigateway.HttpMethod.ANY],
