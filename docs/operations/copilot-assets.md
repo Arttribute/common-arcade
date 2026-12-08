@@ -10,6 +10,17 @@ file references, and an absent asset-list route does not surface an error.
 
 ## Uploaded assets
 
+### Studio workspace
+
+Studio opens on the playable Game view, with a searchable project file list
+and the copilot alongside it. The Assets gallery shows all project artwork
+and sound. Open individual assets in tabs to preview, download or draft a
+change with the copilot. Source files open directly in the editor.
+
+Switching between these views keeps the game frame mounted and pauses any
+automatic AI playtest. Browsing assets makes no generation calls. Editing an
+asset drafts a prompt; the normal approval and cost controls apply when sent.
+
 Attach PNG, JPEG, WebP, MP3, WAV or Ogg files in the composer and select their
 role. Choose **Reference only** for documents and material the game should not
 host. Uploads are limited to 4 MB each.
