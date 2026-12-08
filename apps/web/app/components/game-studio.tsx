@@ -1407,7 +1407,7 @@ export function GameStudio({
     ],
   )
   async function uploadAssets(files: File[]) {
-    if (busy || !canEdit || !user)
+    if (busy || !canEdit || !user || project?.id !== projectId)
       throw new Error('Wait for the current task to finish.')
     setBusy('upload assets')
     try {
@@ -1428,6 +1428,7 @@ export function GameStudio({
       busy ||
       !user ||
       !canEdit ||
+      project?.id !== projectId ||
       !copilotId ||
       copilot.loading ||
       copilot.error ||
@@ -3558,7 +3559,7 @@ export function GameStudio({
             error={projectAssets.error}
             onOpen={selectWorkspaceView}
             actions={
-              canEdit && user
+              canEdit && user && project?.id === projectId
                 ? {
                     onUpload: uploadAssets,
                     onGenerate: generateAsset,
