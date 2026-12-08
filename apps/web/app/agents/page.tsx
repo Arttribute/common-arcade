@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 import { useEffect, useState } from 'react'
 import { ArrowUpRight, Bot, KeyRound, Plus } from 'lucide-react'
 import { AgentWalletPanel } from '../components/agent-wallet-panel'
@@ -29,7 +30,7 @@ export default function AgentsPage() {
     setKeys((await arcade<{ keys: Key[] }>('access-keys')).keys)
   }
   useEffect(() => {
-    void fetch('/api/auth/session')
+    void sessionFetch('/api/auth/session')
       .then((r) => r.json())
       .then(async (s) => {
         setSignedIn(!!s.user)

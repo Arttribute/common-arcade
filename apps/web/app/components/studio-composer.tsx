@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
 import { useEffect, useState, type ReactNode } from 'react'
 import { type ComposerAttachment } from '@agent-commons/ui'
 import type { GameAttachment, GameAssetRole } from '../../lib/game-assets'
@@ -24,12 +25,27 @@ export function useArcadeIdentity() {
   const [gameAssetsEnabled, setGameAssetsEnabled] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const again = () => setRetry((value) => value + 1)
+    window.addEventListener(sessionRetryEvent, again)
+    return () => window.removeEventListener(sessionRetryEvent, again)
+  }, [])
   useEffect(() => {
     let active = true
+    let reconnecting = false
+    setError('')
     void (async () => {
       try {
-        const session = await fetch('/api/auth/session').then((r) => r.json())
+        const response = await sessionFetch('/api/auth/session')
+        const session = await response.json()
         if (!active) return
+        if (!response.ok && !session.user) {
+          reconnecting = true
+          setError('Reconnecting to Commons…')
+          setLoading(true)
+          return
+        }
         setUser(session.user)
         if (!session.user) return
         void arcade<{
@@ -98,13 +114,13 @@ export function useArcadeIdentity() {
               : 'Could not load your Commons agents.',
           )
       } finally {
-        if (active) setLoading(false)
+        if (active && !reconnecting) setLoading(false)
       }
     })()
     return () => {
       active = false
     }
-  }, [])
+  }, [retry])
   return {
     user,
     agents,
@@ -187,7 +203,7 @@ export function ArcadeComposer({
         const form = new FormData()
         form.set('agentId', identity.copilotId)
         form.append('files', file)
-        const response = await fetch('/api/files/upload', {
+        const response = await sessionFetch('/api/files/upload', {
           method: 'POST',
           body: form,
         })

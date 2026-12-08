@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
 import { UserAvatar } from './user-avatar'
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
@@ -25,12 +26,30 @@ export function AccountMenu({
       return
     }
     const controller = new AbortController()
-    void fetch('/api/auth/session', { signal: controller.signal })
-      .then((r) => r.json())
-      .then((s) => setUser(s.user))
-      .catch(() => undefined)
-      .finally(() => setLoading(false))
-    return () => controller.abort()
+    const refresh = async () => {
+      try {
+        const response = await sessionFetch('/api/auth/session', {
+          signal: controller.signal,
+        })
+        const snapshot = await response.json()
+        if (controller.signal.aborted) return
+        if (response.ok) {
+          setUser(snapshot.user)
+          setLoading(false)
+        } else if (snapshot.user) {
+          setUser(snapshot.user)
+          setLoading(false)
+        } else setLoading(true)
+      } catch {
+        /* A connection error does not establish that the user logged out. */
+      }
+    }
+    void refresh()
+    window.addEventListener(sessionRetryEvent, refresh)
+    return () => {
+      controller.abort()
+      window.removeEventListener(sessionRetryEvent, refresh)
+    }
   }, [supplied])
   useEffect(() => {
     const close = (event: PointerEvent) => {
@@ -55,7 +74,9 @@ export function AccountMenu({
     setError('')
     try {
       await beforeSignOut?.()
-      const response = await fetch('/api/auth/logout', { method: 'POST' })
+      const response = await sessionFetch('/api/auth/logout', {
+        method: 'POST',
+      })
       if (!response.ok) throw Error('Could not sign out. Please try again.')
       window.location.assign('/')
     } catch (e) {

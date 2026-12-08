@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 
 import { arcade, browserControlClient } from '../../lib/api'
 import { RealtimeClient } from '@common-arcade/realtime-client'
@@ -176,7 +177,7 @@ export function PlayMatch({
     let pending = false
     let initialized = false
     const abort = new AbortController()
-    void fetch('/api/auth/session', { signal: abort.signal })
+    void sessionFetch('/api/auth/session', { signal: abort.signal })
       .then((r) => r.json())
       .then((session) => {
         if (alive) setViewer(session.user)

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import {
-  cookieOptions,
   copilotCredentialLifetimeMs,
   readSession,
   sessionCookie,
@@ -26,9 +25,20 @@ async function proxy(
     /^v1\/studio\/assets\/ast_[a-f0-9]{32}\/content$/.test(path)
   const startsCopilot =
     request.method === 'POST' && /^v1\/projects\/[^/]+\/copilot$/.test(path)
-  const session = request.headers.get('authorization')
-    ? null
-    : await readSession(startsCopilot ? copilotCredentialLifetimeMs : undefined)
+  const publicDocument = [
+    'openapi.json',
+    'asyncapi.json',
+    '.well-known/arcade.json',
+    '.well-known/jwks.json',
+  ].includes(path)
+  const publicRequest =
+    assetContent || (publicDocument && request.method === 'GET')
+  const session =
+    request.headers.get('authorization') || publicRequest
+      ? null
+      : await readSession(
+          startsCopilot ? copilotCredentialLifetimeMs : undefined,
+        )
   if (startsCopilot && !session && !request.headers.get('authorization'))
     return NextResponse.json(
       {
@@ -37,19 +47,13 @@ async function proxy(
       },
       { status: 401 },
     )
-  const publicDocument = [
-    'openapi.json',
-    'asyncapi.json',
-    '.well-known/arcade.json',
-    '.well-known/jwks.json',
-  ].includes(path)
   if (!path.startsWith('v1/') && !(publicDocument && request.method === 'GET'))
     return NextResponse.json({ detail: 'Unknown API route.' }, { status: 404 })
   const headers = new Headers({
     Accept: 'application/json',
     'Content-Type': 'application/json',
   })
-  if (request.headers.get('authorization'))
+  if (!publicRequest && request.headers.get('authorization'))
     headers.set('Authorization', request.headers.get('authorization')!)
   else if (session)
     headers.set('Authorization', `Bearer ${session.accessToken}`)
@@ -117,19 +121,8 @@ async function proxy(
         'X-Content-Type-Options': 'nosniff',
       },
     })
-    // An old or revoked Commons token must not poison every Arcade page. The
-    // next render should be honestly signed out and offer a fresh sign-in.
-    // Only clear the browser session when this proxy supplied its token; an
-    // external caller's Authorization header remains entirely caller-owned.
-    if (
-      response.status === 401 &&
-      session &&
-      !request.headers.get('authorization')
-    )
-      output.cookies.set(sessionCookie, '', {
-        ...cookieOptions,
-        maxAge: 0,
-      })
+    // Only the identity session endpoint can confirm that a browser grant ended.
+    // A gateway/API deployment returning 401 must not erase a valid login.
     return output
   } catch {
     return NextResponse.json(

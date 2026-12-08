@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 import { hostPaidSession } from '../../lib/paid-session'
 import { PaymentSummary } from './payment-disclosure'
 import './payments.css'
@@ -66,7 +67,7 @@ export function MatchLauncher({
     economy: EconomyConfig
   }>(undefined)
   useEffect(() => {
-    void fetch('/api/auth/session')
+    void sessionFetch('/api/auth/session')
       .then((response) => response.json())
       .then((session) => setSignedIn(Boolean(session.user)))
   }, [])

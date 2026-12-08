@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Check,
@@ -58,7 +59,7 @@ interface Table extends Omit<PaidLobby, 'economy'> {
 }
 async function request<T>(path: string, body?: unknown): Promise<T> {
   if (!paymentService) throw new Error('Live paid sessions are unavailable')
-  const response = await fetch(`${paymentService}/v1/economy/${path}`, {
+  const response = await sessionFetch(`${paymentService}/v1/economy/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -123,7 +124,7 @@ export function PaidMatch({ matchId }: { matchId: string }) {
   }, [matchId])
   useEffect(() => {
     void refresh().catch((e) => setMessage(e.message))
-    void fetch('/api/auth/session')
+    void sessionFetch('/api/auth/session')
       .then((r) => r.json())
       .then(async (session) => {
         setSignedIn(!!session.user)

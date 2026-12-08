@@ -3,6 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ArcadeComposer, type useArcadeIdentity } from './studio-composer'
+vi.mock('../../lib/session-client', () => ({
+  sessionFetch: (...args: Parameters<typeof fetch>) => fetch(...args),
+  sessionRetryEvent: 'test-session-retry',
+}))
 
 vi.mock('./agent-select', () => ({ AgentSelect: () => null }))
 vi.mock('./chat-composer', () => ({
