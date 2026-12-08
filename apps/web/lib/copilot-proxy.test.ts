@@ -67,6 +67,25 @@ describe('Copilot proxy authentication', () => {
       'Bearer external',
     )
   })
+  it('does not erase a browser login when an upstream deployment returns 401', async () => {
+    vi.mocked(readSession).mockResolvedValue({
+      id: 'creator',
+      name: 'Creator',
+      accessToken: 'valid',
+      expiresAt: Date.now() + 3600_000,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ detail: 'Not ready' }, { status: 401 }),
+        ),
+    )
+    const response = await POST(request(), context)
+    expect(response.status).toBe(401)
+    expect(response.headers.get('set-cookie')).toBeNull()
+  })
 })
 
 describe('public game asset delivery', () => {
@@ -86,6 +105,12 @@ describe('public game asset delivery', () => {
     const response = await GET(
       new NextRequest(
         'https://arcade.example/api/arcade/v1/studio/assets/' + id + '/content',
+        {
+          headers: {
+            cookie: 'test=ambient-session',
+            authorization: 'Bearer ambient',
+          },
+        },
       ),
       {
         params: Promise.resolve({
@@ -100,5 +125,7 @@ describe('public game asset delivery', () => {
     )
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=300')
     expect(fetch.mock.calls[0]![1].redirect).toBe('manual')
+    expect(readSession).not.toHaveBeenCalled()
+    expect(fetch.mock.calls[0]![1].headers.has('authorization')).toBe(false)
   })
 })

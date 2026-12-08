@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 
 import type { LiveMatch } from '@common-arcade/control-client'
 import { Eye, Radio, Users, Gamepad2 } from 'lucide-react'
@@ -47,7 +48,7 @@ export function LiveFeed() {
       if (pending) return
       pending = true
       try {
-        const session = await fetch('/api/auth/session', {
+        const session = await sessionFetch('/api/auth/session', {
           signal: abort.signal,
         }).then((r) => r.json())
         if (!active) return

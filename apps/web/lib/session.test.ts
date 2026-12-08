@@ -5,6 +5,7 @@ import {
   readSession,
   seal,
   unseal,
+  SessionUnavailable,
 } from './session'
 
 vi.mock('next/headers', () => ({ cookies: vi.fn() }))
@@ -22,7 +23,7 @@ afterEach(() => {
 describe('Copilot credential lifetime', () => {
   async function setup(
     remainingMs: number,
-    refreshToken: string | undefined = 'refresh',
+    refreshToken: string | undefined = crypto.randomUUID(),
   ) {
     const session = {
       id: 'user-1',
@@ -80,6 +81,59 @@ describe('Copilot credential lifetime', () => {
   it('does not dispatch a job with a token whose renewal fails', async () => {
     const { fetch } = await setup(60_000)
     fetch.mockResolvedValue(Response.json({}, { status: 401 }))
-    expect(await readSession(copilotCredentialLifetimeMs)).toBeNull()
+    await expect(
+      readSession(copilotCredentialLifetimeMs),
+    ).rejects.toBeInstanceOf(SessionUnavailable)
+  })
+  it('coalesces simultaneous renewals without spending a rotating token twice', async () => {
+    const { fetch, set } = await setup(-1000)
+    const sessions = await Promise.all([
+      readSession(),
+      readSession(),
+      readSession(copilotCredentialLifetimeMs),
+    ])
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(sessions.map((session) => session?.refreshToken)).toEqual([
+      'rotated',
+      'rotated',
+      'rotated',
+    ])
+    expect(set).toHaveBeenCalledTimes(3)
+  })
+  it('keeps the cookie during an identity outage but rejects a genuinely ended grant', async () => {
+    const { fetch, set } = await setup(-1000)
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: 'temporarily_unavailable' }, { status: 503 }),
+    )
+    await expect(readSession()).rejects.toMatchObject({
+      user: { id: 'user-1', name: 'Creator' },
+    })
+    expect(set).not.toHaveBeenCalled()
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: 'invalid_grant' }, { status: 400 }),
+    )
+    expect(await readSession()).toBeNull()
+    expect(set).not.toHaveBeenCalled()
+  })
+  it('can open an existing valid cookie after a cold module restart', async () => {
+    const { fetch } = await setup(3600_000)
+    vi.resetModules()
+    const cold = await import('./session')
+    expect((await cold.readSession())?.id).toBe('user-1')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('does not delete a cookie when a deployment temporarily has the wrong encryption key', async () => {
+    const { set } = await setup(3600_000)
+    vi.stubEnv(
+      'ARCADE_SESSION_SECRET',
+      'another-long-encryption-key-for-this-deployment',
+    )
+    await expect(readSession()).rejects.toBeInstanceOf(SessionUnavailable)
+    expect(set).not.toHaveBeenCalled()
+    vi.stubEnv(
+      'ARCADE_SESSION_SECRET',
+      'test-secret-with-at-least-thirty-two-characters',
+    )
+    expect((await readSession())?.id).toBe('user-1')
   })
 })

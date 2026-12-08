@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uploadGameAssets } from './asset-upload'
+vi.mock('./session-client', () => ({
+  sessionFetch: (...args: Parameters<typeof fetch>) => fetch(...args),
+}))
 afterEach(() => vi.unstubAllGlobals())
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status })
