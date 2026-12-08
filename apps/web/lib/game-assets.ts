@@ -11,4 +11,5 @@ export type GameAsset = {
   role: GameAssetRole
   mimeType: string
   url: string
+  sizeBytes?: number
 }

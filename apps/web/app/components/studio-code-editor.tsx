@@ -72,16 +72,21 @@ function SourceEditor({
 export function StudioCodeEditor({
   files,
   onChange,
+  filePath,
+  onFileChange,
 }: {
   files: readonly { path: string; content: string }[]
   onChange?: (path: string, content: string) => void
+  filePath?: string
+  onFileChange?: (path: string) => void
 }) {
   const [selected, setSelected] = useState(files[0]?.path ?? '')
   const [error, setError] = useState(''),
     [formatting, setFormatting] = useState(false)
   const latestFiles = useRef(files)
   latestFiles.current = files
-  const active = files.find((f) => f.path === selected) ?? files[0]
+  const active =
+    files.find((f) => f.path === (filePath ?? selected)) ?? files[0]
   async function format() {
     if (!active || !onChange) return
     setError('')
@@ -144,6 +149,7 @@ export function StudioCodeEditor({
             aria-pressed={f.path === active.path}
             onClick={() => {
               setSelected(f.path)
+              onFileChange?.(f.path)
               setError('')
             }}
           >
