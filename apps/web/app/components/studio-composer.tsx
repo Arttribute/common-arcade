@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState, type ReactNode } from 'react'
 import { type ComposerAttachment } from '@agent-commons/ui'
+import type { GameAttachment, GameAssetRole } from '../../lib/game-assets'
 import { ChatComposer } from './chat-composer'
 import { AgentSelect } from './agent-select'
 import { arcade } from '../../lib/api'
@@ -19,6 +20,8 @@ export function useArcadeIdentity() {
   const [models, setModels] = useState<
     { provider: string; modelId: string; displayName: string; tier?: string }[]
   >([])
+  const [defaultModelName, setDefaultModelName] = useState('GPT-6.2 Sol')
+  const [gameAssetsEnabled, setGameAssetsEnabled] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   useEffect(() => {
@@ -30,6 +33,8 @@ export function useArcadeIdentity() {
         setUser(session.user)
         if (!session.user) return
         void arcade<{
+          defaultModel?: { provider: string; modelId: string }
+          imageModel?: string
           models: {
             provider: string
             modelId: string
@@ -38,8 +43,20 @@ export function useArcadeIdentity() {
           }[]
         }>('commons/models')
           .then((result) => {
-            if (active)
+            if (active) {
               setModels(result.models.filter((m) => m.tier !== 'local'))
+              setGameAssetsEnabled(Boolean(result.imageModel))
+              const selected = result.models.find(
+                (m) =>
+                  m.provider === result.defaultModel?.provider &&
+                  m.modelId === result.defaultModel?.modelId,
+              )
+              setDefaultModelName(
+                selected?.displayName ||
+                  result.defaultModel?.modelId ||
+                  'GPT-5.5',
+              )
+            }
           })
           .catch(() => undefined)
         // Listing is independent of project loading and copilot provisioning.
@@ -88,7 +105,16 @@ export function useArcadeIdentity() {
       active = false
     }
   }, [])
-  return { user, agents, copilotId, models, error, loading }
+  return {
+    user,
+    agents,
+    copilotId,
+    models,
+    defaultModelName,
+    gameAssetsEnabled,
+    error,
+    loading,
+  }
 }
 export function ArcadeComposer({
   value,
@@ -102,7 +128,7 @@ export function ArcadeComposer({
   value: string
   onChange: (value: string) => void
   onSubmit: (
-    attachments: { fileId: string }[],
+    attachments: GameAttachment[],
     model?: { provider: string; modelId: string },
   ) => void
   identity: ReturnType<typeof useArcadeIdentity>
@@ -111,7 +137,12 @@ export function ArcadeComposer({
   context?: ReactNode
 }) {
   const [attachments, setAttachments] = useState<
-    (ComposerAttachment & { fileId?: string })[]
+    (ComposerAttachment & {
+      fileId?: string
+      assetRole?: GameAssetRole | 'reference'
+      assetKind?: 'image' | 'audio'
+      previewUrl?: string
+    })[]
   >([])
   const [error, setError] = useState('')
   const [modelKey, setModelKey] = useState('')
@@ -123,9 +154,32 @@ export function ArcadeComposer({
         continue
       }
       const id = crypto.randomUUID()
+      const assetRole =
+        identity.gameAssetsEnabled &&
+        /^(image\/(png|jpeg|webp)|audio\/(mpeg|mp3|wav|x-wav|ogg))$/.test(
+          file.type,
+        )
+          ? file.type.startsWith('audio/')
+            ? 'sound'
+            : 'character'
+          : 'reference'
+      const previewUrl = file.type.startsWith('image/')
+        ? URL.createObjectURL(file)
+        : undefined
       setAttachments((all) => [
         ...all,
-        { id, name: file.name, status: 'uploading' },
+        {
+          id,
+          name: file.name,
+          status: 'uploading',
+          assetRole,
+          previewUrl,
+          assetKind: file.type.startsWith('image/')
+            ? 'image'
+            : file.type.startsWith('audio/')
+              ? 'audio'
+              : undefined,
+        },
       ])
       try {
         const form = new FormData()
@@ -173,12 +227,26 @@ export function ArcadeComposer({
           )
           onSubmit(
             attachments.flatMap((a) =>
-              a.fileId ? [{ fileId: a.fileId }] : [],
+              a.fileId
+                ? [
+                    {
+                      fileId: a.fileId,
+                      ...(identity.gameAssetsEnabled &&
+                      a.assetRole &&
+                      a.assetRole !== 'reference'
+                        ? { useInGame: true, role: a.assetRole }
+                        : {}),
+                    },
+                  ]
+                : [],
             ),
             selected
               ? { provider: selected.provider, modelId: selected.modelId }
               : undefined,
           )
+          attachments.forEach((a) => {
+            if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
+          })
           setAttachments([])
         }}
         busy={busy}
@@ -199,7 +267,7 @@ export function ArcadeComposer({
           />
         }
         models={[
-          { id: '', name: 'Studio default (GPT-5.5)' },
+          { id: '', name: `Studio default (${identity.defaultModelName})` },
           ...identity.models.map((m) => ({
             id: `${m.provider}:${m.modelId}`,
             name: m.displayName,
@@ -209,9 +277,19 @@ export function ArcadeComposer({
         onModelChange={setModelKey}
         onFiles={(files) => void upload(files)}
         attachments={attachments}
-        onRemoveAttachment={(id) =>
-          setAttachments((all) => all.filter((a) => a.id !== id))
+        onAttachmentRoleChange={
+          identity.gameAssetsEnabled
+            ? (id, role) =>
+                setAttachments((all) =>
+                  all.map((a) => (a.id === id ? { ...a, assetRole: role } : a)),
+                )
+            : undefined
         }
+        onRemoveAttachment={(id) => {
+          const attachment = attachments.find((a) => a.id === id)
+          if (attachment?.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+          setAttachments((all) => all.filter((a) => a.id !== id))
+        }}
         context={context}
       />
     </div>

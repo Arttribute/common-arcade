@@ -1,4 +1,6 @@
 'use client'
+import type { GameAttachment } from '../../lib/game-assets'
+import { GameAssets } from './game-assets'
 import { AgentSelect, type SelectableAgent } from './agent-select'
 import { CreatorEconomySettings } from './creator-economy-settings'
 import { AccountMenu } from './account-menu'
@@ -533,7 +535,7 @@ export function GameStudio({
   const [pendingPrompt, setPendingPrompt] = useState('')
   const pendingContext = useRef<{
     agentId?: string
-    attachments?: { fileId: string }[]
+    attachments?: GameAttachment[]
     model?: { provider: string; modelId: string }
   }>({})
   const [leftOpen, setLeftOpen] = useState(true),
@@ -1248,7 +1250,7 @@ export function GameStudio({
   const runCopilot = useCallback(
     async (
       message: string,
-      attachments: { fileId: string }[] = [],
+      attachments: GameAttachment[] = [],
       model?: { provider: string; modelId: string },
     ) => {
       if (project && project.id !== projectId) return
@@ -2495,6 +2497,14 @@ export function GameStudio({
                     e.target.value = ''
                   }}
                 />
+                {project && (
+                  <GameAssets
+                    projectId={project.id}
+                    revision={project.revision}
+                    refreshKey={publicationRefresh}
+                    canEdit={canEdit}
+                  />
+                )}
                 <p className="studio-help">
                   <Link href="/docs">
                     Authoring contract <ArrowUpRight size={14} aria-hidden />

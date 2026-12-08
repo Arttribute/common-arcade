@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { readSession, copilotCredentialLifetimeMs } from './session'
-import { POST } from '../app/api/arcade/[...path]/route'
+import { GET, POST } from '../app/api/arcade/[...path]/route'
 
 vi.mock('./session', () => ({
   readSession: vi.fn(),
@@ -66,5 +66,39 @@ describe('Copilot proxy authentication', () => {
     expect(fetch.mock.calls[0]![1].headers.get('authorization')).toBe(
       'Bearer external',
     )
+  })
+})
+
+describe('public game asset delivery', () => {
+  it('forwards only the asset redirect so image bytes are delivered by object storage', async () => {
+    vi.mocked(readSession).mockResolvedValue(null)
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: {
+          Location: 'https://assets.example/signed-object',
+          'Cache-Control': 'public, max-age=300',
+        },
+      }),
+    )
+    vi.stubGlobal('fetch', fetch)
+    const id = 'ast_' + 'a'.repeat(32)
+    const response = await GET(
+      new NextRequest(
+        'https://arcade.example/api/arcade/v1/studio/assets/' + id + '/content',
+      ),
+      {
+        params: Promise.resolve({
+          path: ['v1', 'studio', 'assets', id, 'content'],
+        }),
+      },
+    )
+    expect(response.status).toBe(302)
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    expect(response.headers.get('Location')).toBe(
+      'https://assets.example/signed-object',
+    )
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300')
+    expect(fetch.mock.calls[0]![1].redirect).toBe('manual')
   })
 })
