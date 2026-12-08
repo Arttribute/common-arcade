@@ -1,21 +1,48 @@
 'use client'
+import { AgentSelect, type SelectableAgent } from './agent-select'
+import { CreatorEconomySettings } from './creator-economy-settings'
 import { AccountMenu } from './account-menu'
+import { Brand } from './brand'
+import {
+  CopilotReview,
+  CopilotSessionList,
+  CopilotSettings,
+  copilotSessionTitle,
+  useProjectCopilot,
+} from './copilot-sessions'
+import { AgentComputerPanel } from './agent-computer-panel'
+import { ThumbnailField } from './thumbnail-field'
+import { StudioCodeEditor } from './studio-code-editor'
+import { ZOOM_MAX, ZOOM_MIN, usePreviewZoom } from './preview-zoom'
+import { ExternalAgentDialog } from './external-agent-dialog'
+import { ProjectSwitcher } from './project-switcher'
+import { SwitchField } from './ui/switch'
+import { CheckboxField } from './ui/checkbox'
+import { Field, Input, Textarea } from './ui/field'
+import { Select, SelectOption } from './ui/select'
+import { Tab, Tabs } from './ui/tabs'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArcadeComposer, useArcadeIdentity } from './studio-composer'
 import {
   ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  TrendingUp,
   ArrowUp,
   Bot,
   Check,
+  Circle,
   Code2,
   Download,
+  EyeOff,
   FlaskConical,
   Folder,
+  Wallet,
+  Film,
   Gamepad2,
-  History,
   Loader2,
   MapPin,
   Maximize2,
@@ -30,13 +57,15 @@ import {
   RotateCcw,
   Save,
   Scan,
+  Settings,
   Settings2,
   Share2,
   SkipForward,
-  Sparkles,
+  Square,
   Upload,
   Users,
   X,
+  SquareTerminal,
 } from 'lucide-react'
 import {
   AnnotationLayer,
@@ -45,7 +74,6 @@ import {
   CompiledArtifactFrame,
   type AnnotationGeometry,
   CanvasToolButton,
-  CodeFileBrowser,
   CommonsWindow,
   type CompiledFrameHandle,
   type CanvasObservation,
@@ -58,6 +86,7 @@ import {
   gameDocumentSchema,
   emptyBrowserDocument,
   isBrowserGame,
+  isManagedBrowserGame,
   type GameDocument,
   type StudioProject,
   type StudioRelease,
@@ -65,8 +94,17 @@ import {
 import type { TestRun } from '@common-arcade/control-client'
 import { arcade, arcadeCopilot, type CopilotActivity } from '../../lib/api'
 import { RecordingShelf, storeRecording } from './recording-shelf'
+import { usePreviewAgents } from '../lib/use-preview-agents'
+import {
+  createBrowserPolicy,
+  type ExecutableStrategy,
+} from '@common-arcade/studio'
+import {
+  transitionFeedback,
+  type BrowserFeedback,
+} from '../lib/browser-policy-feedback'
 
-type Agent = { agentId: string; name: string }
+type Agent = SelectableAgent
 type BrowserController = {
   seatId: string
   label: string
@@ -75,6 +113,7 @@ type BrowserController = {
   sessionId?: string
   strategy: string
   strategyEpoch?: number
+  executableStrategy?: ExecutableStrategy
   lastActionId?: string
   lastDecisionAt?: number
   performance?: {
@@ -93,15 +132,8 @@ type BrowserController = {
     lastLesson?: string
   }
 }
-type BrowserFeedback = {
-  actionId: string
-  outcome: 'positive' | 'negative' | 'neutral' | 'unknown'
-  reward: number
-  summary: string
-  observedAfterMs: number
-  metrics: Record<string, number>
-}
 type BrowserEvent = {
+  epoch?: string
   step: number
   seatId?: string
   observation: CanvasObservation
@@ -111,7 +143,12 @@ type BrowserEvent = {
     learning?: { lesson: string; confidence: number }
   }
   decisionSource?:
-    'commons' | 'arcade-policy' | 'arcade-fallback' | 'human' | 'external'
+    | 'commons'
+    | 'arcade-policy'
+    | 'arcade-fallback'
+    | 'human'
+    | 'external'
+    | 'preview-frame-policy'
   feedback?: BrowserFeedback
   adaptation?: {
     from: string
@@ -127,6 +164,57 @@ type BrowserEvent = {
     'kind' | 'agentId' | 'strategy' | 'strategyEpoch' | 'policyMemory'
   >
 }
+// Default panel widths. The right panel opens at its desktop minimum
+// (harmony.css); the left panel opens so that the icon rail plus the left
+// panel together match it. Only the panel grows — the rail keeps its width.
+const STUDIO_RAIL_WIDTH = 60
+const RIGHT_PANEL_WIDTH = 390
+const LEFT_PANEL_WIDTH = RIGHT_PANEL_WIDTH - STUDIO_RAIL_WIDTH
+
+const BrowserEventRow = memo(function BrowserEventRow({
+  event,
+  index,
+  sampled,
+}: {
+  event: BrowserEvent
+  index: number
+  sampled: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        {index + 1}. {sampled ? `Decision ${event.step + 1} · ` : ''}
+        {event.seatId ?? 'seat'} · {event.decision.actionId} ·{' '}
+        {event.decision.reason}{' '}
+        {event.feedback ? (
+          <em className={`studio-feedback ${event.feedback.outcome}`}>
+            {event.feedback.reward >= 0 ? '+' : ''}
+            {event.feedback.reward.toFixed(1)}
+          </em>
+        ) : null}
+      </summary>
+      {open ? (
+        <pre>
+          {JSON.stringify(
+            {
+              controller: event.controller,
+              observation: event.observation,
+              feedback: event.feedback,
+              learning: event.decision.learning,
+              adaptation: event.adaptation,
+              performance: event.performance,
+              timing: event.timing,
+            },
+            null,
+            2,
+          )}
+        </pre>
+      ) : null}
+    </details>
+  )
+})
+
 type BrowserRun = {
   id: string
   step: number
@@ -134,6 +222,7 @@ type BrowserRun = {
   createdAt: string
   controllers: BrowserController[]
   events?: BrowserEvent[]
+  preview?: { decisions: number; samples: number }
 }
 type Run = TestRun & {
   document: GameDocument
@@ -149,8 +238,27 @@ type Log = {
   source: { seatId?: string; kind: string }
   data: unknown
 }
-export function GameStudio({ projectId }: { projectId: string }) {
+export function GameStudio({
+  projectId,
+  initialSession,
+  initialRunId,
+}: {
+  projectId: string
+  /** Opens this copilot conversation, with its own agent, on arrival. */
+  initialSession?: { sessionId: string; agentId: string }
+  /** Resumes this playtest in the Testing panel on arrival. */
+  initialRunId?: string
+}) {
   const router = useRouter()
+  const activeCopilotRun = useRef<AbortController | undefined>(undefined)
+  useEffect(
+    () => () => {
+      // The Commons job remains durable; only this workspace's polling and
+      // callbacks stop when its route changes or the component unmounts.
+      activeCopilotRun.current?.abort()
+    },
+    [projectId],
+  )
   const compiledRef = useRef<CompiledFrameHandle>(null)
   const previewStageRef = useRef<HTMLDivElement>(null)
   const annotationContext = useRef<Promise<unknown> | undefined>(undefined)
@@ -161,13 +269,20 @@ export function GameStudio({ projectId }: { projectId: string }) {
   const [shareRecordings, setShareRecordings] = useState(false),
     [recordingsRefresh, setRecordingsRefresh] = useState(0)
   const [browserRun, setBrowserRun] = useState<BrowserRun>()
+  const [reviewingBrowserRun, setReviewingBrowserRun] = useState(false)
+  const browserRunCurrent = useRef(browserRun)
+  browserRunCurrent.current = browserRun
+  const installedStrategies = useRef(new Map<string, number>())
   const [browserRuns, setBrowserRuns] = useState<BrowserRun[]>([])
   const [browserEvents, setBrowserEvents] = useState<BrowserEvent[]>([])
   const [browserObservation, setBrowserObservation] =
     useState<CanvasObservation>()
   const [browserPlaying, setBrowserPlaying] = useState(false)
   const [browserDeciding, setBrowserDeciding] = useState(false)
+  const [frameDecisions, setFrameDecisions] = useState(0)
   const [logsOpen, setLogsOpen] = useState(true)
+  const [logsExpanded, setLogsExpanded] = useState(false)
+  const [workspaceGroup, setWorkspaceGroup] = useState('project')
   const [browserAction, setBrowserAction] = useState<{
     seat: string
     action: string
@@ -210,10 +325,30 @@ export function GameStudio({ projectId }: { projectId: string }) {
         actionsForSeat(observation.actions, controller.seatId).length,
     )
     if (!selected) {
-      setBrowserPlaying(false)
-      throw new Error(
-        'No agent-controlled seat has a legal action. Make a human move or restart the session.',
+      const ended =
+        isManagedBrowserGame(document) &&
+        agents.every((controller) => {
+          const state = stateForSeat(observation.state, controller.seatId)
+          return (
+            state &&
+            typeof state === 'object' &&
+            'result' in state &&
+            state.result != null
+          )
+        })
+      if (
+        ended ||
+        !isBrowserGame(document) ||
+        document.play?.mode === 'turn-based'
       )
+        setBrowserPlaying(false)
+      setBrowserObservation(observation)
+      setNotice(
+        ended
+          ? 'Match finished. Start a new session to play again.'
+          : 'Agents are waiting for a legal move. Play a human turn or wait for the next playable moment.',
+      )
+      return
     }
     const rawSeatState = stateForSeat(observation.state, selected.seatId)
     const prior = browserOutcome.current.get(selected.seatId)
@@ -247,6 +382,12 @@ export function GameStudio({ projectId }: { projectId: string }) {
             : 'model',
       },
     )
+    if (
+      browserRunCurrent.current?.id !== current.id ||
+      (installedStrategies.current.get(`${current.id}/${selected.seatId}`) ??
+        0) > (event.controller?.strategyEpoch ?? selected.strategyEpoch ?? 0)
+    )
+      return
     const chosen = seatObservation.actions.find(
       (action) => action.id === event.decision.actionId,
     )
@@ -264,19 +405,23 @@ export function GameStudio({ projectId }: { projectId: string }) {
       actedAt: Date.now(),
     })
     setBrowserObservation(nextObservation)
-    setBrowserRun({
-      ...current,
-      step: current.step + 1,
-      controllers: current.controllers.map((controller) =>
-        controller.seatId === selected.seatId && event.controller
-          ? {
-              ...controller,
-              ...event.controller,
-              performance: event.performance,
-            }
-          : controller,
-      ),
-    })
+    setBrowserRun((latest) =>
+      latest?.id !== current.id
+        ? latest
+        : {
+            ...latest,
+            step: current.step + 1,
+            controllers: latest.controllers.map((controller) =>
+              controller.seatId === selected.seatId && event.controller
+                ? {
+                    ...controller,
+                    ...event.controller,
+                    performance: event.performance,
+                  }
+                : controller,
+            ),
+          },
+    )
     setBrowserEvents((all) => [...all, event])
     if (event.decisionSource === 'arcade-fallback')
       setNotice(
@@ -316,7 +461,9 @@ export function GameStudio({ projectId }: { projectId: string }) {
     )
     const nextRun = { ...browserRun, step: browserRun.step + 1 }
     setBrowserObservation(nextObservation)
-    setBrowserRun(nextRun)
+    setBrowserRun((latest) =>
+      latest?.id === browserRun.id ? { ...latest, step: nextRun.step } : latest,
+    )
     setBrowserEvents((all) => [...all, event])
     setBrowserPlaying(
       nextRun.controllers.some(
@@ -355,9 +502,17 @@ export function GameStudio({ projectId }: { projectId: string }) {
     }
   }
   const identity = useArcadeIdentity()
-  const [zoom, setZoom] = useState(1)
+  const { zoom, zoomIn, zoomOut, resetZoom, viewportRef, frameStyle } =
+    usePreviewZoom()
   const [user, setUser] = useState<{ id: string; name: string } | null>(null)
   const [project, setProject] = useState<StudioProject>()
+  const [publication, setPublication] = useState<{
+    projectId: string
+    isPublished: boolean
+  }>()
+  const [publicationLoading, setPublicationLoading] = useState(false)
+  const [publicationError, setPublicationError] = useState('')
+  const [publicationRefresh, setPublicationRefresh] = useState(0)
   const [collaboratorId, setCollaboratorId] = useState('')
   const [collaboratorPermission, setCollaboratorPermission] = useState<
     'test' | 'comment' | 'edit'
@@ -367,17 +522,50 @@ export function GameStudio({ projectId }: { projectId: string }) {
   const [source, setSource] = useState(
     JSON.stringify(emptyBrowserDocument, null, 2),
   )
+  const currentDraft = useRef({ document, source })
+  currentDraft.current = { document, source }
+  const approvalDraft = useRef(currentDraft.current)
   const [view, setView] = useState<'preview' | 'code' | 'test'>('preview')
-  const [right, setRight] = useState<'copilot' | 'notes' | 'history'>('copilot')
+  const [right, setRight] = useState<
+    'copilot' | 'sessions' | 'notes' | 'history' | 'settings'
+  >('copilot')
   const [elapsed, setElapsed] = useState(0)
   const [pendingPrompt, setPendingPrompt] = useState('')
+  const pendingContext = useRef<{
+    agentId?: string
+    attachments?: { fileId: string }[]
+    model?: { provider: string; modelId: string }
+  }>({})
   const [leftOpen, setLeftOpen] = useState(true),
     [rightOpen, setRightOpen] = useState(true)
+  useEffect(() => {
+    const mobile = window.matchMedia('(max-width: 850px)')
+    const collapse = () => {
+      if (mobile.matches) {
+        setLeftOpen(false)
+        setRightOpen(false)
+      }
+    }
+    collapse()
+    mobile.addEventListener('change', collapse)
+    return () => mobile.removeEventListener('change', collapse)
+  }, [])
+  function showLeftPanel(open: boolean) {
+    setLeftOpen(open)
+    if (open && window.matchMedia('(max-width: 850px)').matches)
+      setRightOpen(false)
+  }
+  function showRightPanel(open: boolean) {
+    setRightOpen(open)
+    if (open && window.matchMedia('(max-width: 850px)').matches)
+      setLeftOpen(false)
+  }
+
   const [tool, setTool] = useState<'select' | 'point' | 'region'>('select')
   const [draft, setDraft] = useState<AnnotationGeometry>(),
     [note, setNote] = useState('')
   const [agents, setAgents] = useState<Agent[]>([]),
-    [copilotId, setCopilotId] = useState('')
+    [copilotId, setCopilotId] = useState(initialSession?.agentId ?? '')
   const [prompt, setPrompt] = useState('')
   const [messages, setMessages] = useState<
     {
@@ -388,6 +576,61 @@ export function GameStudio({ projectId }: { projectId: string }) {
       activities?: CopilotActivity[]
     }[]
   >([])
+  const copilot = useProjectCopilot(
+    projectId,
+    copilotId,
+    setMessages,
+    initialSession?.sessionId,
+  )
+  const publicationProjectId = user ? project?.id : undefined
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    setPublication(undefined)
+    setPublicationError('')
+    setPublicationLoading(Boolean(publicationProjectId))
+    if (publicationProjectId) {
+      void arcade<{ projectId: string; isPublished: boolean }>(
+        `projects/${publicationProjectId}/publication`,
+        undefined,
+        'GET',
+        {},
+        controller.signal,
+      )
+        .then((status) => {
+          if (!active) return
+          if (
+            status.projectId !== publicationProjectId ||
+            typeof status.isPublished !== 'boolean'
+          )
+            throw new Error('Could not verify publication status.')
+          setPublication(status)
+        })
+        .catch((cause) => {
+          if (active)
+            setPublicationError(
+              cause instanceof Error
+                ? cause.message
+                : 'Could not load publication status.',
+            )
+        })
+        .finally(() => {
+          if (active) setPublicationLoading(false)
+        })
+    }
+    return () => {
+      active = false
+      controller.abort()
+    }
+    // Publication can change without a new source revision, including when a
+    // recovered Copilot job finishes after the workspace has been reopened.
+  }, [
+    publicationProjectId,
+    publicationRefresh,
+    copilot.activeJobId,
+    copilot.recoveredRevision,
+  ])
+  const [computerOpen, setComputerOpen] = useState(false)
   const [copilotActivity, setCopilotActivity] = useState<CopilotActivity[]>([])
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
@@ -410,6 +653,61 @@ export function GameStudio({ projectId }: { projectId: string }) {
         view === 'code' &&
         source !== JSON.stringify(document, null, 2))
     : false
+  const realtimePreview =
+    isBrowserGame(document) &&
+    ['realtime', 'hybrid'].includes(document.play?.mode ?? '')
+  usePreviewAgents({
+    root: previewStageRef,
+    active:
+      realtimePreview &&
+      !reviewingBrowserRun &&
+      browserPlaying &&
+      !dirty &&
+      view === 'preview' &&
+      tool === 'select',
+    runId: browserRun?.id,
+    previewRevision: `${project?.revision}:${previewKey}:${view}`,
+    controllers: browserRun?.controllers ?? [],
+    decisionsPerSecond: isBrowserGame(document)
+      ? (document.play?.maxDecisionsPerSecond ?? 10)
+      : 2,
+    onSample: (event: BrowserEvent, epoch, decisions) => {
+      setFrameDecisions(decisions)
+      setBrowserRuns((runs) =>
+        runs.map((run) =>
+          run.id === browserRun?.id
+            ? {
+                ...run,
+                preview: {
+                  decisions,
+                  samples: (run.preview?.samples ?? 0) + 1,
+                },
+              }
+            : run,
+        ),
+      )
+      setBrowserEvents((all) => [...all, { ...event, epoch }].slice(-120))
+      setBrowserAction({
+        seat:
+          browserRun?.controllers.find((c) => c.seatId === event.seatId)
+            ?.label ??
+          event.seatId ??
+          '',
+        action:
+          event.observation.actions.find(
+            (a) => a.id === event.decision.actionId,
+          )?.label ?? event.decision.actionId,
+        fallback: false,
+      })
+    },
+    onStrategyApplied: (seatId, epoch) =>
+      setNotice(`Strategy ${epoch} is active for ${seatId}.`),
+    onStop: (reason) => {
+      setBrowserPlaying(false)
+      setNotice(reason)
+    },
+    onWarning: (reason) => setNotice(reason),
+  })
   const isOwner = Boolean(user && project?.ownerId === user.id)
   const myPermissions =
     project?.collaborators?.find((member) => member.actorId === user?.id)
@@ -432,6 +730,8 @@ export function GameStudio({ projectId }: { projectId: string }) {
       setPlaying(false)
       setMessages([])
       setCopilotActivity([])
+      setBusy('')
+      setElapsed(0)
       setDraft(undefined)
       window.history.replaceState(null, '', `/studio/${p.id}`)
     },
@@ -463,7 +763,16 @@ export function GameStudio({ projectId }: { projectId: string }) {
           sessionStorage.removeItem(`arcade-prompt:${projectId}`)
           // The build was asked for on the home page; run it here so the
           // creator watches it happen in the workspace it belongs to.
-          setPendingPrompt(initial)
+          try {
+            const request = JSON.parse(initial)
+            if (typeof request.message === 'string') {
+              pendingContext.current = request
+              if (request.agentId) setCopilotId(request.agentId)
+              setPendingPrompt(request.message)
+            } else setPendingPrompt(initial)
+          } catch {
+            setPendingPrompt(initial)
+          }
         }
       })
       .catch((e) => {
@@ -475,24 +784,12 @@ export function GameStudio({ projectId }: { projectId: string }) {
   }, [load, projectId])
   useEffect(() => {
     setAgents(identity.agents)
-    if (identity.copilotId) setCopilotId(identity.copilotId)
+    if (identity.copilotId)
+      setCopilotId(
+        (current) =>
+          current || pendingContext.current.agentId || identity.copilotId,
+      )
   }, [identity.agents, identity.copilotId])
-  useEffect(() => {
-    if (!project || !copilotId) return
-    let active = true
-    void arcade<{
-      messages?: { role: 'user' | 'assistant'; text: string }[]
-    }>(
-      `projects/${project.id}/copilot-session?agentId=${encodeURIComponent(copilotId)}`,
-    )
-      .then((session) => {
-        if (active) setMessages(session.messages ?? [])
-      })
-      .catch(() => undefined)
-    return () => {
-      active = false
-    }
-  }, [project?.id, copilotId])
   useEffect(() => {
     const changed = () =>
       setFullscreen(globalThis.document.fullscreenElement !== null)
@@ -501,6 +798,37 @@ export function GameStudio({ projectId }: { projectId: string }) {
       globalThis.document.removeEventListener('fullscreenchange', changed)
   }, [])
   useEffect(() => {
+    if (
+      !project ||
+      !copilot.recoveredRevision ||
+      copilot.recoveredRevision <= project.revision
+    )
+      return
+    let alive = true
+    const before = currentDraft.current
+    void arcade<StudioProject>(`projects/${projectId}`)
+      .then((latest) => {
+        if (!alive) return
+        setProject(latest)
+        if (
+          !dirty &&
+          before.document === currentDraft.current.document &&
+          before.source === currentDraft.current.source
+        ) {
+          setDocument(latest.document)
+          setSource(JSON.stringify(latest.document, null, 2))
+          setPreviewKey((key) => key + 1)
+        }
+        setNotice(`Copilot completed revision ${latest.revision}.`)
+      })
+      .catch((error) => {
+        if (alive) setError(error.message)
+      })
+    return () => {
+      alive = false
+    }
+  }, [copilot.recoveredRevision, project?.revision, projectId])
+  useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => {
       e.preventDefault()
@@ -508,24 +836,30 @@ export function GameStudio({ projectId }: { projectId: string }) {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
-  async function task(name: string, fn: () => Promise<void>) {
+  async function task(
+    name: string,
+    fn: () => Promise<void>,
+    isCurrent = () => true,
+  ) {
     setBusy(name)
     setError('')
     setNotice('')
     try {
       await fn()
     } catch (e) {
+      if (!isCurrent()) return
       setError(e instanceof Error ? e.message : String(e))
       setPlaying(false)
       setBrowserPlaying(false)
     } finally {
-      setBusy('')
+      if (isCurrent()) setBusy('')
     }
   }
   async function save(
     next = view === 'code' && !isBrowserGame(document)
       ? gameDocumentSchema.parse(JSON.parse(source))
       : document,
+    isCurrent = () => true,
   ) {
     gameDocumentSchema.parse(next)
     const p = project
@@ -533,12 +867,30 @@ export function GameStudio({ projectId }: { projectId: string }) {
           'If-Match': String(project.revision),
         })
       : await arcade<StudioProject>('projects', { document: next })
+    if (!isCurrent()) return p
     setProject(p)
     setDocument(p.document)
     setSource(JSON.stringify(p.document, null, 2))
     setProjects((all) => [p, ...all.filter((x) => x.id !== p.id)])
     window.history.replaceState(null, '', `/studio/${p.id}`)
     return p
+  }
+  async function publish() {
+    if (!document.thumbnail) {
+      setWorkspaceGroup('publishing')
+      showLeftPanel(true)
+      throw new Error('Add a game thumbnail in Publishing before publishing.')
+    }
+    const p = !project || dirty ? await save() : project
+    const release = await arcade<StudioRelease>(
+      `projects/${p.id}/publish`,
+      {},
+      'POST',
+      { 'If-Match': String(p.revision) },
+    )
+    setProject({ ...p, releaseId: release.id })
+    setPublicationRefresh((value) => value + 1)
+    setNotice('Published. Your game is now in the Arcade.')
   }
   async function setCollaborators(
     collaborators: NonNullable<StudioProject['collaborators']>,
@@ -571,6 +923,12 @@ export function GameStudio({ projectId }: { projectId: string }) {
       throw new Error('Browser playtests require a browser game.')
     if (!compiledRef.current)
       throw new Error('Open Preview before starting a playtest.')
+    if (isManagedBrowserGame(p.document)) {
+      setPreviewKey((key) => key + 1)
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      )
+    }
     const initialObservation = await waitForPreview(compiledRef)
     const declaredSeats = seatsFromObservation(initialObservation)
     if (
@@ -606,7 +964,9 @@ export function GameStudio({ projectId }: { projectId: string }) {
     const created = await arcade<BrowserRun>(`projects/${p.id}/browser-runs`, {
       controllers,
     })
+    setReviewingBrowserRun(false)
     setBrowserRun(created)
+    setFrameDecisions(0)
     setBrowserRuns((runs) => [created, ...runs])
     setBrowserEvents([])
     browserOutcome.current.clear()
@@ -617,30 +977,99 @@ export function GameStudio({ projectId }: { projectId: string }) {
         created.controllers.some(
           (controller) =>
             controller.kind === 'agent' &&
-            actionsForSeat(initialObservation.actions, controller.seatId)
-              .length > 0,
+            ((isManagedBrowserGame(p.document) &&
+              p.document.play?.mode !== 'turn-based') ||
+              actionsForSeat(initialObservation.actions, controller.seatId)
+                .length > 0),
         ),
       ),
     )
     setNotice(
-      bridgeFromObservation(initialObservation) === 'dom-fallback'
-        ? 'Session started in compatibility mode. Arcade assigned visible control groups to each seat; ask the copilot to add a semantic agent bridge for richer strategy.'
-        : 'Private Test Arena session started. Human moves use the legal-action controls so the session stays resumable.',
+      isManagedBrowserGame(p.document)
+        ? 'Local playtest started using the saved game rules. Play with the game controls; publish to host a shared live match.'
+        : bridgeFromObservation(initialObservation) === 'dom-fallback'
+          ? 'Session started in compatibility mode. Arcade assigned visible control groups to each seat; ask the copilot to add a semantic agent bridge for richer strategy.'
+          : 'Private Test Arena session started. Human moves use the legal-action controls so the session stays resumable.',
     )
     return created
   }
+  // A playtest opened from Recents resumes once its project and run list have
+  // loaded, so it replays against the document it was recorded on.
+  const pendingRunId = useRef(initialRunId)
+  useEffect(() => {
+    const runId = pendingRunId.current
+    if (!runId || !project || !browserRuns.length) return
+    const target = browserRuns.find((run) => run.id === runId)
+    pendingRunId.current = undefined
+    if (!target) return
+    setWorkspaceGroup('testing')
+    showLeftPanel(true)
+    void task('resume playtest', () => resumeBrowserRun(target))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, browserRuns])
   async function resumeBrowserRun(summary: BrowserRun) {
-    const saved = await arcade<BrowserRun & { events: BrowserEvent[] }>(
-      `studio/browser-runs/${summary.id}`,
-    )
-    if (!project || saved.revision !== project.revision)
-      throw new Error(
-        `This session belongs to revision ${saved.revision}. Restore that revision before resuming it.`,
-      )
+    const saved = await arcade<
+      BrowserRun & {
+        events: BrowserEvent[]
+        telemetry?: {
+          epoch: string
+          recordedAt?: string
+          events: BrowserEvent[]
+        }[]
+      }
+    >(`studio/browser-runs/${summary.id}`)
+    setReviewingBrowserRun(true)
     setBrowserRun(saved)
     setBrowserControllers(saved.controllers)
     setBrowserEvents(saved.events ?? [])
     setBrowserPlaying(false)
+    setLogsOpen(true)
+    setFrameDecisions(saved.preview?.decisions ?? 0)
+    if (
+      isManagedBrowserGame(document) ||
+      realtimePreview ||
+      saved.telemetry?.length
+    ) {
+      const epochs = new Map<
+        string,
+        { started: string; events: BrowserEvent[] }
+      >()
+      for (const batch of saved.telemetry ?? []) {
+        const prior = epochs.get(batch.epoch) ?? {
+          started: batch.recordedAt ?? batch.epoch,
+          events: [],
+        }
+        if (batch.recordedAt && batch.recordedAt < prior.started)
+          prior.started = batch.recordedAt
+        prior.events.push(
+          ...batch.events.map((event) => ({ ...event, epoch: batch.epoch })),
+        )
+        epochs.set(batch.epoch, prior)
+      }
+      setBrowserEvents(
+        [
+          ...(saved.events ?? []),
+          ...[...epochs.values()]
+            .sort((a, b) => a.started.localeCompare(b.started))
+            .flatMap((epoch) =>
+              [
+                ...new Map(
+                  epoch.events.map((event) => [event.step, event]),
+                ).values(),
+              ].sort((a, b) => a.step - b.step),
+            ),
+        ].slice(-120),
+      )
+      setNotice(
+        `Reviewing saved diagnostics from revision ${saved.revision}. Start a new session to play. Timed playtests cannot be reconstructed from samples.`,
+      )
+      return
+    }
+    if (!project || saved.revision !== project.revision)
+      throw new Error(
+        `Restore revision ${saved.revision} before resuming this turn-based session.`,
+      )
+    setReviewingBrowserRun(false)
     setPreviewKey((key) => key + 1)
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
@@ -658,10 +1087,40 @@ export function GameStudio({ projectId }: { projectId: string }) {
     strategy: string,
   ) {
     if (!browserRun) throw new Error('Start or resume a session first.')
-    const result = await arcade<{ controller: BrowserController }>(
-      `studio/browser-runs/${browserRun.id}/controllers/${encodeURIComponent(controller.seatId)}/strategy`,
-      { prompt: strategy },
+    const runId = browserRun.id
+    const observed = await compiledRef.current?.observe()
+    if (!observed)
+      throw new Error(
+        'The game observation is unavailable. Retry when the preview is ready.',
+      )
+    const state = observed.state as Record<string, any>
+    const seatState = state?.arcade?.observations?.[controller.seatId]
+    const actions = observed.actions.filter((a) =>
+      a.id.startsWith(`seat:${encodeURIComponent(controller.seatId)}:`),
     )
+    if (!seatState || !actions.length)
+      throw new Error(
+        'This seat needs an observation and legal actions before it can be coached.',
+      )
+    setNotice(`${controller.label} is processing your coaching…`)
+    const result = await arcade<{ controller: BrowserController }>(
+      `studio/browser-runs/${browserRun.id}/controllers/${encodeURIComponent(controller.seatId)}/coach`,
+      {
+        prompt: strategy,
+        observation: {
+          state: seatState,
+          actions: actions
+            .slice(0, 80)
+            .map((a) => ({ id: a.id, label: a.label.slice(0, 200) })),
+        },
+      },
+    )
+    if (browserRunCurrent.current?.id !== runId) return
+    installedStrategies.current.set(
+      `${runId}/${controller.seatId}`,
+      result.controller.strategyEpoch ?? 0,
+    )
+    browserOutcome.current.delete(controller.seatId)
     setBrowserRun((run) =>
       run
         ? {
@@ -680,7 +1139,7 @@ export function GameStudio({ projectId }: { projectId: string }) {
       ),
     )
     setNotice(
-      `${controller.label} will use strategy epoch ${result.controller.strategyEpoch} on its next decision.`,
+      `${controller.label} prepared strategy ${result.controller.strategyEpoch}; applying it to the game.`,
     )
   }
   async function startRun() {
@@ -733,6 +1192,8 @@ export function GameStudio({ projectId }: { projectId: string }) {
       !browserPlaying ||
       browserDeciding ||
       !browserRun ||
+      (isBrowserGame(document) &&
+        ['realtime', 'hybrid'].includes(document.play?.mode ?? '')) ||
       browserRun.step >= 200
     )
       return
@@ -763,6 +1224,7 @@ export function GameStudio({ projectId }: { projectId: string }) {
           previewDocument,
           view === 'test' ? board : undefined,
           view !== 'test',
+          { managedPreview: true },
         ),
       }
     } catch (error) {
@@ -788,49 +1250,130 @@ export function GameStudio({ projectId }: { projectId: string }) {
       message: string,
       attachments: { fileId: string }[] = [],
       model?: { provider: string; modelId: string },
-    ) =>
-      task('copilot', async () => {
-        const p = !project || dirty ? await save() : project
-        setMessages((m) => [...m, { role: 'user', text: message }])
-        setCopilotActivity([])
-        const result = await arcadeCopilot(
-          p.id,
-          { message, agentId: copilotId, attachments, model },
-          { onWait: setElapsed, onUpdate: setCopilotActivity },
-        )
-        setElapsed(0)
-        const latest = await arcade<StudioProject>(`projects/${p.id}`)
-        setProject(latest)
-        setDocument(latest.document)
-        setSource(JSON.stringify(latest.document, null, 2))
-        setProjects((all) => [latest, ...all.filter((x) => x.id !== latest.id)])
-        setMessages((m) => [
-          ...m,
-          {
-            role: 'assistant',
-            text: result.response,
-            sessionId: result.sessionId,
-            durationSeconds: result.durationSeconds,
-            activities: result.events,
-          },
-        ])
-        setCopilotActivity([])
-        setView('preview')
-        setPreviewKey((key) => key + 1)
-        setNotice(
-          latest.revision > p.revision
-            ? `Copilot saved revision ${latest.revision}.`
-            : 'Copilot finished without changing the project.',
-        )
-      }),
-    [project, dirty, copilotId],
+    ) => {
+      if (project && project.id !== projectId) return
+      activeCopilotRun.current?.abort()
+      const controller = new AbortController()
+      activeCopilotRun.current = controller
+      const isCurrent = () => !controller.signal.aborted
+      return task(
+        'copilot',
+        async () => {
+          const p =
+            !project || dirty ? await save(undefined, isCurrent) : project
+          if (!isCurrent()) return
+          setMessages((m) => [...m, { role: 'user', text: message }])
+          setCopilotActivity([])
+          const result = await arcadeCopilot(
+            p.id,
+            {
+              message,
+              agentId: copilotId,
+              attachments,
+              model,
+              sessionId: copilot.sessionId || undefined,
+              approvalMode: copilot.approvalMode,
+              computerEnabled: copilot.computerEnabled,
+            },
+            {
+              signal: controller.signal,
+              onWait: (seconds) => {
+                if (isCurrent()) setElapsed(seconds)
+              },
+              onUpdate: (events) => {
+                if (isCurrent()) setCopilotActivity(events)
+              },
+              onStarted: (sessionId) => {
+                if (isCurrent()) copilot.setSessionId(sessionId)
+              },
+            },
+          ).finally(() => {
+            if (!isCurrent()) return
+            setPublicationRefresh((value) => value + 1)
+            return copilot.refresh().catch(() => undefined)
+          })
+          if (!isCurrent()) return
+          setElapsed(0)
+          if (result.sessionId) copilot.setSessionId(result.sessionId)
+          await copilot.refresh()
+          if (!isCurrent()) return
+          const latest = await arcade<StudioProject>(`projects/${p.id}`)
+          if (!isCurrent()) return
+          const changedLocally =
+            currentDraft.current.document !== document ||
+            currentDraft.current.source !== source
+          setProject(latest)
+          if (!changedLocally) {
+            setDocument(latest.document)
+            setSource(JSON.stringify(latest.document, null, 2))
+          }
+          setProjects((all) => [
+            latest,
+            ...all.filter((x) => x.id !== latest.id),
+          ])
+          setMessages((m) => [
+            ...m,
+            {
+              role: 'assistant',
+              text: result.response,
+              sessionId: result.sessionId,
+              durationSeconds: result.durationSeconds,
+              activities: result.events,
+            },
+          ])
+          setCopilotActivity([])
+          setView('preview')
+          setPreviewKey((key) => key + 1)
+          setNotice(
+            changedLocally
+              ? `Copilot saved revision ${latest.revision}. Your unsaved local edits have been kept; review them before saving.`
+              : latest.revision > p.revision
+                ? `Copilot saved revision ${latest.revision}.`
+                : 'Copilot finished.',
+          )
+        },
+        isCurrent,
+      )
+    },
+    [
+      projectId,
+      project,
+      dirty,
+      document,
+      source,
+      copilotId,
+      copilot.sessionId,
+      copilot.approvalMode,
+      copilot.computerEnabled,
+    ],
   )
   useEffect(() => {
-    if (!pendingPrompt || !project || !copilotId || busy) return
+    if (
+      !pendingPrompt ||
+      !project ||
+      !copilotId ||
+      busy ||
+      copilot.loading ||
+      copilot.error
+    )
+      return
     const message = pendingPrompt
     setPendingPrompt('')
-    void runCopilot(message)
-  }, [pendingPrompt, project, copilotId, busy, runCopilot])
+    void runCopilot(
+      message,
+      pendingContext.current.attachments,
+      pendingContext.current.model,
+    )
+    pendingContext.current = {}
+  }, [
+    pendingPrompt,
+    project,
+    copilotId,
+    busy,
+    copilot.loading,
+    copilot.error,
+    runCopilot,
+  ])
   const title = project?.document.title ?? 'New game'
   const liveReadiness = useMemo(() => assessLiveReadiness(document), [document])
   const sourceSize = useMemo(() => {
@@ -852,1210 +1395,1501 @@ export function GameStudio({ projectId }: { projectId: string }) {
     </CanvasToolButton>
   )
   return (
-    <CanvasShell
-      toolbar={
-        <>
-          <Link
-            href="/discover"
-            className="studio-back"
-            aria-label="Back to Arcade"
+    <main className="arcade studio-workspace" id="main">
+      <nav className="studio-rail" aria-label="Studio sections">
+        <Link
+          href="/studio"
+          className="rail-brand"
+          aria-label="All projects"
+          title="Back to Studio"
+        >
+          <Brand size={26} />
+        </Link>
+        {(
+          [
+            ['project', 'Project', Folder],
+            ['testing', 'Testing', FlaskConical],
+            ['recordings', 'Recordings', Film],
+            ['publishing', 'Publishing', Upload],
+            ['payments', 'Payments', Wallet],
+            ['team', 'Team', Users],
+          ] as const
+        ).map(([id, label, Icon]) => (
+          <button
+            key={id}
+            title={label}
+            aria-label={label}
+            aria-pressed={leftOpen && workspaceGroup === id}
+            onClick={() => {
+              setWorkspaceGroup(id)
+              showLeftPanel(workspaceGroup === id ? !leftOpen : true)
+            }}
           >
-            <ArrowLeft size={16} />
-          </Link>
-          <span className="studio-divider" />
-          <Gamepad2 size={18} />
-          <span className="studio-project-title">{title}</span>
-          <span className="studio-saved">
-            {busy ? (
-              <Loader2 size={12} className="spin" />
-            ) : dirty ? (
-              '•'
-            ) : (
-              <Check size={12} />
-            )}{' '}
-            {busy
-              ? busy === 'copilot'
-                ? 'Copilot is working'
-                : 'Working'
-              : dirty
-                ? 'Unsaved changes'
-                : project
-                  ? `Revision ${project.revision}`
-                  : 'Draft preview'}
-          </span>
-          <span
-            className={`studio-live-readiness ${liveReadiness.liveReady ? 'is-ready' : 'is-preview'}`}
-            title={liveReadiness.blockers.join(' ')}
-          >
-            {liveReadiness.liveReady ? 'Live-ready' : 'Preview only'}
-          </span>
-          <div className="studio-toolbar-end">
-            {user ? (
-              <>
-                {canEdit ? (
-                  <Button
-                    disabled={!!busy}
-                    onClick={() =>
-                      void task('save', async () => {
-                        await save()
-                        setNotice('Revision saved.')
-                      })
-                    }
-                  >
-                    <Save size={14} />
-                    Save
-                  </Button>
-                ) : null}
-                {isOwner ? (
-                  <Button
-                    disabled={!!busy}
-                    onClick={() =>
-                      void task('publish', async () => {
-                        const p = !project || dirty ? await save() : project
-                        const release = await arcade<StudioRelease>(
-                          `projects/${p.id}/publish`,
-                          {},
-                          'POST',
-                          { 'If-Match': String(p.revision) },
-                        )
-                        setProject({ ...p, releaseId: release.id })
-                        setNotice('Published. Your game is now in the Arcade.')
-                      })
-                    }
-                    variant="primary"
-                  >
-                    <Upload size={14} />
-                    Publish
-                  </Button>
-                ) : null}
-              </>
-            ) : (
-              <a
-                className="ac-button ac-button-primary"
-                href="/api/auth/login?next=/studio"
-              >
-                Sign in to create
-              </a>
-            )}
-            <AccountMenu
-              user={user}
-              beforeSignOut={async () => {
-                if (dirty) await save()
-              }}
-            />
-            {icon(
-              <PanelRightClose size={16} />,
-              'Toggle assistant panel',
-              () => setRightOpen(!rightOpen),
-              rightOpen,
-            )}
-          </div>
-        </>
-      }
-      left={
-        leftOpen && (
+            <Icon size={16} strokeWidth={1.75} />
+          </button>
+        ))}
+        <div className="rail-account">
+          <AccountMenu
+            user={user}
+            beforeSignOut={async () => {
+              if (dirty) await save()
+            }}
+          />
+        </div>
+      </nav>
+      {computerOpen && (
+        <AgentComputerPanel
+          agentId={copilotId}
+          active={busy === 'copilot'}
+          onClose={() => setComputerOpen(false)}
+        />
+      )}
+      <CanvasShell
+        className={logsExpanded && logsOpen ? 'studio-logs-expanded' : ''}
+        leftWidth={LEFT_PANEL_WIDTH}
+        rightWidth={RIGHT_PANEL_WIDTH}
+        toolbar={
           <>
-            <div className="studio-panel-heading">
-              <span>Workspace</span>
-              {icon(
-                <PanelLeftClose size={14} />,
-                'Collapse project panel',
-                () => setLeftOpen(false),
-              )}
-            </div>
-            <div className="studio-section">
-              <div className="studio-section-label">
-                <Share2 size={13} />
-                Publishing & remixes
-              </div>
-              <label>
-                License
-                <select
-                  value={
-                    document.distribution?.license ??
-                    defaultGameDistribution.license
+            <Link
+              href="/discover"
+              className="studio-back"
+              aria-label="Back to Arcade"
+            >
+              <ArrowLeft size={16} />
+            </Link>
+            <span className="studio-divider" />
+            <ProjectSwitcher
+              current={project ?? undefined}
+              projects={projects}
+              disabled={!user || !!busy || dirty}
+              disabledReason={
+                dirty
+                  ? 'Save your changes before switching project.'
+                  : 'Sign in to open your projects.'
+              }
+              onCreate={() => router.push('/studio')}
+            />
+            <span className="studio-saved">
+              {busy ? (
+                <Loader2 size={12} className="spin" />
+              ) : dirty ? (
+                '•'
+              ) : (
+                <Check size={12} />
+              )}{' '}
+              {busy
+                ? busy === 'copilot'
+                  ? 'Copilot is working'
+                  : 'Working'
+                : dirty
+                  ? 'Unsaved changes'
+                  : project
+                    ? `Revision ${project.revision}`
+                    : 'Draft preview'}
+            </span>
+            <span
+              className={`studio-live-readiness ${liveReadiness.liveReady ? 'is-ready' : 'is-preview'}`}
+              title={liveReadiness.blockers.join(' ')}
+            >
+              {liveReadiness.liveReady ? 'Live-ready' : 'Preview only'}
+            </span>
+            <div className="studio-toolbar-end">
+              {project && canEdit ? (
+                <ExternalAgentDialog
+                  signedIn={!!user}
+                  project={{
+                    id: project.id,
+                    title: project.document.title,
+                    revision: project.revision,
+                  }}
+                  trigger={
+                    <button
+                      type="button"
+                      className="ac-button ac-button-secondary studio-external-agent-button"
+                      title="Build with Claude Code, Codex or your own agent"
+                      aria-label="Build with your own agent"
+                    >
+                      <SquareTerminal size={14} aria-hidden />
+                      Your agent
+                    </button>
                   }
-                  onChange={(event) =>
-                    update({
-                      distribution: {
-                        ...(document.distribution ?? defaultGameDistribution),
-                        license: event.target.value as
-                          | 'all-rights-reserved'
-                          | 'cc-by-4.0'
-                          | 'cc-by-sa-4.0'
-                          | 'cc0-1.0',
-                      },
-                    })
-                  }
-                >
-                  <option value="all-rights-reserved">
-                    All rights reserved
-                  </option>
-                  <option value="cc-by-4.0">CC BY 4.0</option>
-                  <option value="cc-by-sa-4.0">CC BY-SA 4.0</option>
-                  <option value="cc0-1.0">CC0 1.0</option>
-                </select>
-              </label>
-              <label>
-                Remixing
-                <select
-                  value={
-                    document.distribution?.remixing ??
-                    defaultGameDistribution.remixing
-                  }
-                  onChange={(event) =>
-                    update({
-                      distribution: {
-                        ...(document.distribution ?? defaultGameDistribution),
-                        remixing: event.target.value as 'disabled' | 'allowed',
-                      },
-                    })
-                  }
-                >
-                  <option value="disabled">Disabled</option>
-                  <option value="allowed">Allow attributed remixes</option>
-                </select>
-              </label>
-              <label>
-                Future creator share
-                <select
-                  value={
-                    document.distribution?.revenueShareBps ??
-                    defaultGameDistribution.revenueShareBps
-                  }
-                  onChange={(event) =>
-                    update({
-                      distribution: {
-                        ...(document.distribution ?? defaultGameDistribution),
-                        revenueShareBps: Number(event.target.value),
-                      },
-                    })
-                  }
-                >
-                  {[0, 500, 1000, 2000, 3000, 5000].map((bps) => (
-                    <option key={bps} value={bps}>
-                      {bps / 100}%
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <p className="studio-help">
-                Remixes are isolated projects with immutable source attribution.
-                Creator-share terms are recorded now; settlement is not active.
-              </p>
-            </div>
-            {project && isOwner ? (
-              <div className="studio-section">
-                <div className="studio-section-label">
-                  <Users size={13} />
-                  Team access
-                </div>
-                <label>
-                  Commons user ID
-                  <input
-                    value={collaboratorId}
-                    onChange={(event) => setCollaboratorId(event.target.value)}
-                    placeholder="user_…"
-                  />
-                </label>
-                <label>
-                  Permission
-                  <select
-                    value={collaboratorPermission}
-                    onChange={(event) =>
-                      setCollaboratorPermission(
-                        event.target.value as typeof collaboratorPermission,
-                      )
-                    }
-                  >
-                    <option value="test">Can test</option>
-                    <option value="comment">Can comment</option>
-                    <option value="edit">Can edit</option>
-                  </select>
-                </label>
-                <button
-                  className="studio-access-add"
-                  disabled={!collaboratorId.trim() || !!busy}
-                  onClick={() =>
-                    void task('access', async () => {
-                      const actorId = collaboratorId.trim()
-                      const current = project.collaborators ?? []
-                      await setCollaborators([
-                        ...current.filter(
-                          (member) => member.actorId !== actorId,
-                        ),
-                        { actorId, permissions: [collaboratorPermission] },
-                      ])
-                      setCollaboratorId('')
-                      setNotice('Team access updated.')
-                    })
-                  }
-                >
-                  Add team member
-                </button>
-                <div className="studio-access-list">
-                  {(project.collaborators ?? []).map((member) => (
-                    <div key={member.actorId}>
-                      <span>
-                        <strong>{member.actorId}</strong>
-                        <small>{member.permissions.join(', ')}</small>
-                      </span>
-                      <button
-                        aria-label={`Remove ${member.actorId}`}
-                        onClick={() =>
-                          void task('access', async () => {
-                            await setCollaborators(
-                              (project.collaborators ?? []).filter(
-                                (candidate) =>
-                                  candidate.actorId !== member.actorId,
-                              ),
-                            )
-                            setNotice('Team member removed.')
-                          })
-                        }
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : project ? (
-              <div className="studio-section">
-                <div className="studio-section-label">
-                  <Users size={13} /> Shared workspace
-                </div>
-                <p className="studio-help">
-                  Your access: {myPermissions.join(', ') || 'view only'}. Only
-                  the owner can publish or change team permissions.
-                </p>
-              </div>
-            ) : null}
-            <div className="studio-project-switch">
-              <Folder size={14} />
-              <select
-                aria-label="Open project"
-                value={project?.id ?? ''}
-                disabled={!!busy || dirty}
-                onChange={(e) => {
-                  const p = projects.find((p) => p.id === e.target.value)
-                  if (p) router.push(`/studio/${p.id}`)
-                }}
-              >
-                <option value="">New game</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.document.title}
-                  </option>
-                ))}
-              </select>
-              <button
-                aria-label="Create new game"
-                disabled={!user || !!busy || dirty}
-                onClick={() => {
-                  router.push('/studio')
-                }}
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-            <div className="studio-section">
-              <div className="studio-section-label">
-                <Settings2 size={13} />
-                Game properties
-              </div>
-              <label>
-                Name
-                <input
-                  value={document.title}
-                  maxLength={100}
-                  onChange={(e) => update({ title: e.target.value })}
                 />
-              </label>
-              <label>
-                Description
-                <textarea
-                  rows={3}
-                  maxLength={1000}
-                  value={document.description}
-                  onChange={(e) => update({ description: e.target.value })}
-                />
-              </label>
-              {!isBrowserGame(document) && (
+              ) : null}
+              {user ? (
                 <>
-                  {' '}
-                  <div className="studio-field-pair">
-                    <label>
-                      Board
-                      <select
-                        value={document.boardSize}
-                        onChange={(e) => {
-                          const n = Number(e.target.value)
-                          update({
-                            boardSize: n,
-                            winLength: Math.min(
-                              n,
-                              !isBrowserGame(document) ? document.winLength : 3,
-                            ),
-                          })
-                        }}
-                      >
-                        {[3, 4, 5, 6, 7, 8].map((n) => (
-                          <option key={n} value={n}>
-                            {n} × {n}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      In a row
-                      <select
-                        value={document.winLength}
-                        onChange={(e) =>
-                          update({ winLength: Number(e.target.value) })
-                        }
-                      >
-                        {Array.from(
-                          { length: document.boardSize - 2 },
-                          (_, i) => i + 3,
-                        ).map((n) => (
-                          <option key={n}>{n}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="studio-field-pair">
-                    {[0, 1].map((i) => (
-                      <label key={i}>
-                        Player {i + 1}
-                        <input
-                          value={
-                            !isBrowserGame(document) ? document.marks[i] : ''
-                          }
-                          maxLength={3}
-                          onChange={(e) => {
-                            const marks: [string, string] = [
-                              ...(!isBrowserGame(document)
-                                ? document.marks
-                                : (['X', 'O'] as [string, string])),
-                            ]
-                            marks[i] = e.target.value || (i === 0 ? 'X' : 'O')
-                            update({ marks })
-                          }}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  <div className="studio-field-pair">
-                    <label>
-                      Accent
-                      <input
-                        type="color"
-                        value={document.accent}
-                        onChange={(e) => update({ accent: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Canvas
-                      <input
-                        type="color"
-                        value={document.background}
-                        onChange={(e) => update({ background: e.target.value })}
-                      />
-                    </label>
-                  </div>
+                  {canEdit ? (
+                    <Button
+                      disabled={!!busy}
+                      onClick={() =>
+                        void task('save', async () => {
+                          await save()
+                          setNotice('Revision saved.')
+                        })
+                      }
+                    >
+                      <Save size={14} />
+                      Save
+                    </Button>
+                  ) : null}
+                  {isOwner && liveReadiness.liveReady ? (
+                    <Button
+                      disabled={!!busy}
+                      onClick={() => void task('publish', publish)}
+                      variant="primary"
+                    >
+                      <Upload size={14} />
+                      Publish
+                    </Button>
+                  ) : null}
                 </>
+              ) : (
+                <a
+                  className="ac-button ac-button-primary"
+                  href="/api/auth/login?next=/studio"
+                >
+                  Sign in to create
+                </a>
               )}
-              {isBrowserGame(document) && (
-                <p className="studio-help">
-                  {document.files.length} source files · Browser game
-                  <br />
-                  Edit every file in Code, or describe a change to your agent.
-                </p>
+              {icon(
+                <PanelRightClose size={16} />,
+                'Toggle assistant panel',
+                () => showRightPanel(!rightOpen),
+                rightOpen,
               )}
             </div>
-            {!isBrowserGame(document) && (
-              <>
-                {' '}
+          </>
+        }
+        left={
+          leftOpen && (
+            <>
+              <div className="studio-panel-heading">
+                <span>
+                  {workspaceGroup.charAt(0).toUpperCase() +
+                    workspaceGroup.slice(1)}
+                </span>
+                {icon(
+                  <PanelLeftClose size={14} />,
+                  'Collapse project panel',
+                  () => showLeftPanel(false),
+                )}
+              </div>
+              <div hidden={workspaceGroup !== 'payments'}>
+                <CreatorEconomySettings
+                  value={document.monetization}
+                  onChange={(monetization) => update({ monetization })}
+                  disabled={!isOwner}
+                />
                 <div className="studio-section">
-                  <div className="studio-section-label">
-                    <Bot size={13} />
-                    Test players
-                  </div>
-                  {[0, 1].map((i) => (
-                    <label key={i}>
-                      Seat {i + 1}
-                      <select
-                        value={selectedAgents[i]}
-                        onChange={(e) =>
-                          setSelectedAgents((ids) => {
-                            const next: [string, string] = [...ids]
-                            next[i] = e.target.value
-                            return next
-                          })
-                        }
-                      >
-                        <option value="">Create a Commons agent</option>
-                        {agents.map((a) => (
-                          <option key={a.agentId} value={a.agentId}>
-                            {a.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ))}
-                  <label>
-                    Scenario seed
-                    <input
-                      value={seed}
-                      onChange={(e) => setSeed(e.target.value)}
-                      maxLength={200}
-                    />
-                  </label>
                   <p className="studio-help">
-                    Commons agents choose a bounded play policy. Every move uses
-                    the same game rules.
+                    Save keeps these settings in your draft. Publish releases
+                    the current game, including these settings, for new
+                    sessions. Existing sessions keep their terms.
+                  </p>
+                  {document.monetization?.mode === 'revenue-share' &&
+                    isBrowserGame(document) &&
+                    !['turn-based', 'realtime'].includes(
+                      document.play?.mode ?? '',
+                    ) && (
+                      <p className="studio-help" role="status">
+                        You can publish these earnings settings, but stakes and
+                        prize pools are not supported for this game mode yet.
+                        Paid hosting requires a supported two-player turn-based
+                        or realtime game.
+                      </p>
+                    )}
+                  {isOwner && (
+                    <Button
+                      variant="primary"
+                      disabled={!!busy || !liveReadiness.liveReady}
+                      onClick={() => void task('publish', publish)}
+                    >
+                      <Upload size={14} /> Save & publish payment settings
+                    </Button>
+                  )}
+                </div>
+                {project?.unresolvedRemixRoyalty && (
+                  <p className="studio-help">
+                    This source has legacy royalty terms without payout
+                    addresses. Free remix publication is available; paid
+                    publication is blocked until the source terms can be
+                    resolved.
+                  </p>
+                )}
+                {project?.inheritedEconomy?.mode === 'revenue-share' && (
+                  <details className="studio-section">
+                    <summary>Inherited source royalties</summary>
+                    {Object.entries(
+                      project.inheritedEconomy.royalties ?? {},
+                    ).flatMap(([network, shares]) =>
+                      shares.map((share) => (
+                        <p
+                          key={`${network}:${share.recipient}`}
+                          className="studio-help"
+                          style={{ overflowWrap: 'anywhere' }}
+                        >
+                          {network}: {share.bps / 100}% of creator earnings →{' '}
+                          {share.recipient}
+                        </p>
+                      )),
+                    )}
+                  </details>
+                )}
+              </div>
+              <div hidden={workspaceGroup !== 'publishing'}>
+                {project && (
+                  <div className="studio-section">
+                    <div className="studio-section-label">
+                      <Upload size={13} /> Publication
+                    </div>
+                    <p className="studio-help" role="status">
+                      <strong>
+                        {publicationLoading
+                          ? 'Checking publication…'
+                          : publication?.projectId === project.id
+                            ? publication.isPublished
+                              ? 'Published'
+                              : 'Unpublished'
+                            : 'Publication status unavailable'}
+                      </strong>
+                    </p>
+                    {publicationError ? (
+                      <>
+                        <p className="studio-help" role="alert">
+                          {publicationError}
+                        </p>
+                        <Button
+                          disabled={!!busy || publicationLoading}
+                          onClick={() =>
+                            setPublicationRefresh((value) => value + 1)
+                          }
+                        >
+                          <RotateCcw size={14} /> Retry status
+                        </Button>
+                      </>
+                    ) : publication?.projectId === project.id ? (
+                      <>
+                        <p className="studio-help">
+                          {publication.isPublished
+                            ? 'Visible in Discover and available for new sessions.'
+                            : 'Publish to make this game visible in Discover and available for new sessions.'}
+                        </p>
+                        {isOwner && publication.isPublished && (
+                          <>
+                            <Button
+                              disabled={!!busy || publicationLoading}
+                              onClick={() =>
+                                void task('unpublish', async () => {
+                                  try {
+                                    await arcade<{
+                                      projectId: string
+                                      isPublished: boolean
+                                    }>(
+                                      `projects/${project.id}/unpublish`,
+                                      {},
+                                      'POST',
+                                      { 'If-Match': String(project.revision) },
+                                    )
+                                    setNotice(
+                                      'Unpublished. Existing games continue; you can publish again at any time.',
+                                    )
+                                  } finally {
+                                    setPublicationRefresh((value) => value + 1)
+                                  }
+                                })
+                              }
+                            >
+                              <EyeOff size={14} />{' '}
+                              {busy === 'unpublish'
+                                ? 'Unpublishing…'
+                                : 'Unpublish'}
+                            </Button>
+                            <p className="studio-help">
+                              Removes this game from discovery and prevents new
+                              sessions. Existing games continue. You can publish
+                              again.
+                            </p>
+                          </>
+                        )}
+                        {!isOwner && (
+                          <p className="studio-help">
+                            Only the owner can publish or unpublish this game.
+                          </p>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                )}
+                <ThumbnailField
+                  value={document.thumbnail}
+                  onChange={(thumbnail) => update({ thumbnail })}
+                  disabled={!canEdit}
+                />
+                <div className="studio-section economy-settings">
+                  <div className="studio-section-label">
+                    <Share2 size={13} />
+                    Publishing & remixes
+                  </div>
+                  <Field label="License">
+                    <Select
+                      ariaLabel="License"
+                      value={
+                        document.distribution?.license ??
+                        defaultGameDistribution.license
+                      }
+                      disabled={!canEdit}
+                      onValueChange={(license) =>
+                        update({
+                          distribution: {
+                            ...(document.distribution ??
+                              defaultGameDistribution),
+                            license: license as
+                              | 'all-rights-reserved'
+                              | 'cc-by-4.0'
+                              | 'cc-by-sa-4.0'
+                              | 'cc0-1.0',
+                          },
+                        })
+                      }
+                    >
+                      <SelectOption
+                        value="all-rights-reserved"
+                        title="All rights reserved"
+                      />
+                      <SelectOption value="cc-by-4.0" title="CC BY 4.0" />
+                      <SelectOption value="cc-by-sa-4.0" title="CC BY-SA 4.0" />
+                      <SelectOption value="cc0-1.0" title="CC0 1.0" />
+                    </Select>
+                  </Field>
+                  <Field label="Remixing">
+                    <Select
+                      ariaLabel="Remixing"
+                      value={
+                        document.distribution?.remixing ??
+                        defaultGameDistribution.remixing
+                      }
+                      disabled={!canEdit}
+                      onValueChange={(remixing) =>
+                        update({
+                          distribution: {
+                            ...(document.distribution ??
+                              defaultGameDistribution),
+                            remixing: remixing as 'disabled' | 'allowed',
+                          },
+                        })
+                      }
+                    >
+                      <SelectOption value="disabled" title="Disabled" />
+                      <SelectOption
+                        value="allowed"
+                        title="Allow attributed remixes"
+                      />
+                    </Select>
+                  </Field>
+                  <CheckboxField
+                    checked={document.distribution?.commercialUse ?? false}
+                    disabled={!canEdit}
+                    label="Allow remixes to earn money"
+                    onCheckedChange={(commercialUse) =>
+                      update({
+                        distribution: {
+                          ...(document.distribution ?? defaultGameDistribution),
+                          commercialUse,
+                        },
+                      })
+                    }
+                  />
+                  <Field label="Royalty from new remixes">
+                    <Select
+                      ariaLabel="Royalty from new remixes"
+                      value={String(
+                        document.distribution?.revenueShareBps ??
+                          defaultGameDistribution.revenueShareBps,
+                      )}
+                      disabled={!canEdit}
+                      onValueChange={(value) =>
+                        update({
+                          distribution: {
+                            ...(document.distribution ??
+                              defaultGameDistribution),
+                            revenueShareBps: Number(value),
+                          },
+                        })
+                      }
+                    >
+                      {[0, 500, 1000, 2000, 3000, 5000].map((bps) => (
+                        <SelectOption
+                          key={bps}
+                          value={String(bps)}
+                          title={
+                            bps === 0
+                              ? 'Free remixes · no new royalty'
+                              : `${bps / 100}% of remaining creator earnings`
+                          }
+                        />
+                      ))}
+                    </Select>
+                  </Field>
+                  <p className="studio-help">
+                    Remixes are isolated projects with immutable source
+                    attribution. Choose 0% for free remixes. Royalties come from
+                    creator earnings, never an extra player fee. Existing
+                    inherited royalties remain.
                   </p>
                 </div>
-              </>
-            )}
-            {isBrowserGame(document) && (
-              <div className="studio-section">
-                <div className="studio-section-label">
-                  <Bot size={13} />
-                  Test Arena seats
-                </div>
-                <label>
-                  Players
-                  <select
-                    value={browserControllers.length}
-                    disabled={!!browserRun}
-                    onChange={(event) => {
-                      const count = Number(event.target.value)
-                      setBrowserControllers((current) =>
-                        Array.from(
-                          { length: count },
-                          (_, index) =>
-                            current[index] ?? {
-                              seatId: `seat-${index + 1}`,
-                              label: `Player ${index + 1}`,
-                              kind: 'agent',
-                              strategy:
-                                'Play to win, adapt to the opponent, and use only legal actions.',
-                            },
-                        ),
-                      )
-                    }}
-                  >
-                    {Array.from(
-                      {
-                        length:
-                          (document.play?.seats.max ?? 8) -
-                          (document.play?.seats.min ?? 1) +
-                          1,
-                      },
-                      (_, index) => (document.play?.seats.min ?? 1) + index,
-                    ).map((count) => (
-                      <option value={count} key={count}>
-                        {count}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="studio-controller-list">
-                  {browserControllers.map((controller, index) => (
-                    <div className="studio-controller" key={controller.seatId}>
-                      <div>
-                        <strong>{controller.label}</strong>
-                        {controller.strategyEpoch ? (
-                          <small>Strategy {controller.strategyEpoch}</small>
-                        ) : null}
-                      </div>
-                      {controller.performance ? (
-                        <div className="studio-learning-summary">
-                          <span>
-                            {controller.performance.improving ? '↗' : '→'}{' '}
-                            {controller.performance.feedbackSamples} feedback
-                            samples
-                          </span>
-                          <span>
-                            reward{' '}
-                            {controller.performance.cumulativeReward >= 0
-                              ? '+'
-                              : ''}
-                            {controller.performance.cumulativeReward.toFixed(1)}
-                          </span>
-                        </div>
-                      ) : null}
-                      {controller.policyMemory?.preferredDefense ? (
-                        <small className="studio-learned-policy">
-                          Learned defense:{' '}
-                          {controller.policyMemory.preferredDefense}
-                        </small>
-                      ) : null}
-                      <select
-                        aria-label={`${controller.label} controller`}
-                        value={controller.kind}
-                        disabled={!!browserRun}
+              </div>
+              <div hidden={workspaceGroup !== 'team'}>
+                {project && isOwner ? (
+                  <div className="studio-section">
+                    <div className="studio-section-label">
+                      <Users size={13} />
+                      Team access
+                    </div>
+                    <Field label="Commons user ID">
+                      <Input
+                        value={collaboratorId}
                         onChange={(event) =>
-                          setBrowserControllers((current) =>
-                            current.map((candidate, candidateIndex) =>
-                              candidateIndex === index
-                                ? {
-                                    ...candidate,
-                                    kind: event.target.value as
-                                      'human' | 'agent',
-                                    agentId: undefined,
-                                    strategy:
-                                      event.target.value === 'human'
-                                        ? 'Human controlled.'
-                                        : 'Play to win, adapt to the opponent, and use only legal actions.',
-                                  }
-                                : candidate,
-                            ),
+                          setCollaboratorId(event.target.value)
+                        }
+                        placeholder="user_…"
+                      />
+                    </Field>
+                    <Field label="Permission">
+                      <Select
+                        ariaLabel="Permission"
+                        value={collaboratorPermission}
+                        onValueChange={(permission) =>
+                          setCollaboratorPermission(
+                            permission as typeof collaboratorPermission,
                           )
                         }
                       >
-                        <option value="human">Human</option>
-                        <option value="agent">Agent</option>
-                      </select>
-                      {controller.kind === 'agent' ? (
-                        <>
-                          <select
-                            aria-label={`${controller.label} agent`}
-                            value={controller.agentId ?? ''}
+                        <SelectOption value="test" title="Can test" />
+                        <SelectOption value="comment" title="Can comment" />
+                        <SelectOption value="edit" title="Can edit" />
+                      </Select>
+                    </Field>
+                    <button
+                      className="studio-access-add"
+                      disabled={!collaboratorId.trim() || !!busy}
+                      onClick={() =>
+                        void task('access', async () => {
+                          const actorId = collaboratorId.trim()
+                          const current = project.collaborators ?? []
+                          await setCollaborators([
+                            ...current.filter(
+                              (member) => member.actorId !== actorId,
+                            ),
+                            { actorId, permissions: [collaboratorPermission] },
+                          ])
+                          setCollaboratorId('')
+                          setNotice('Team access updated.')
+                        })
+                      }
+                    >
+                      Add team member
+                    </button>
+                    <div className="studio-access-list">
+                      {(project.collaborators ?? []).map((member) => (
+                        <div key={member.actorId}>
+                          <span>
+                            <strong>{member.actorId}</strong>
+                            <small>{member.permissions.join(', ')}</small>
+                          </span>
+                          <button
+                            aria-label={`Remove ${member.actorId}`}
+                            onClick={() =>
+                              void task('access', async () => {
+                                await setCollaborators(
+                                  (project.collaborators ?? []).filter(
+                                    (candidate) =>
+                                      candidate.actorId !== member.actorId,
+                                  ),
+                                )
+                                setNotice('Team member removed.')
+                              })
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : project ? (
+                  <div className="studio-section">
+                    <div className="studio-section-label">
+                      <Users size={13} /> Shared workspace
+                    </div>
+                    <p className="studio-help">
+                      Your access: {myPermissions.join(', ') || 'view only'}.
+                      Only the owner can publish or change team permissions.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+              <div hidden={workspaceGroup !== 'project'}>
+                <div className="studio-section">
+                  <div className="studio-section-label">
+                    <Settings2 size={13} />
+                    Game properties
+                  </div>
+                  <Field label="Name">
+                    <Input
+                      value={document.title}
+                      maxLength={100}
+                      disabled={!canEdit}
+                      onChange={(e) => update({ title: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="Description">
+                    <Textarea
+                      rows={3}
+                      maxLength={1000}
+                      value={document.description}
+                      disabled={!canEdit}
+                      onChange={(e) => update({ description: e.target.value })}
+                    />
+                  </Field>
+                  {!isBrowserGame(document) && (
+                    <>
+                      {' '}
+                      <div className="studio-field-pair">
+                        <Field label="Board">
+                          <Select
+                            ariaLabel="Board"
+                            value={String(document.boardSize)}
+                            onValueChange={(value) => {
+                              const n = Number(value)
+                              update({
+                                boardSize: n,
+                                winLength: Math.min(
+                                  n,
+                                  !isBrowserGame(document)
+                                    ? document.winLength
+                                    : 3,
+                                ),
+                              })
+                            }}
+                          >
+                            {[3, 4, 5, 6, 7, 8].map((n) => (
+                              <SelectOption
+                                key={n}
+                                value={String(n)}
+                                title={`${n} × ${n}`}
+                              />
+                            ))}
+                          </Select>
+                        </Field>
+                        <Field label="In a row">
+                          <Select
+                            ariaLabel="In a row"
+                            value={String(document.winLength)}
+                            onValueChange={(value) =>
+                              update({ winLength: Number(value) })
+                            }
+                          >
+                            {Array.from(
+                              { length: document.boardSize - 2 },
+                              (_, i) => i + 3,
+                            ).map((n) => (
+                              <SelectOption
+                                key={n}
+                                value={String(n)}
+                                title={String(n)}
+                              />
+                            ))}
+                          </Select>
+                        </Field>
+                      </div>
+                      <div className="studio-field-pair">
+                        {[0, 1].map((i) => (
+                          <Field key={i} label={`Player ${i + 1}`}>
+                            <Input
+                              value={
+                                !isBrowserGame(document)
+                                  ? document.marks[i]
+                                  : ''
+                              }
+                              maxLength={3}
+                              onChange={(e) => {
+                                const marks: [string, string] = [
+                                  ...(!isBrowserGame(document)
+                                    ? document.marks
+                                    : (['X', 'O'] as [string, string])),
+                                ]
+                                marks[i] =
+                                  e.target.value || (i === 0 ? 'X' : 'O')
+                                update({ marks })
+                              }}
+                            />
+                          </Field>
+                        ))}
+                      </div>
+                      <div className="studio-field-pair">
+                        <Field label="Accent">
+                          <Input
+                            type="color"
+                            value={document.accent}
+                            onChange={(e) => update({ accent: e.target.value })}
+                          />
+                        </Field>
+                        <Field label="Canvas">
+                          <Input
+                            type="color"
+                            value={document.background}
+                            onChange={(e) =>
+                              update({ background: e.target.value })
+                            }
+                          />
+                        </Field>
+                      </div>
+                    </>
+                  )}
+                  {isBrowserGame(document) && (
+                    <p className="studio-help">
+                      {document.files.length} source files · Browser game
+                      <br />
+                      Edit every file in Code, or describe a change to your
+                      agent.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div hidden={workspaceGroup !== 'testing'}>
+                {!isBrowserGame(document) && (
+                  <>
+                    {' '}
+                    <div className="studio-section">
+                      <div className="studio-section-label">
+                        <Bot size={13} />
+                        Test players
+                      </div>
+                      {[0, 1].map((i) => (
+                        <label key={i}>
+                          Seat {i + 1}
+                          <AgentSelect
+                            agents={agents}
+                            value={selectedAgents[i] ?? ''}
+                            allowNone
+                            noneLabel="Create a Commons agent"
+                            ariaLabel={`Seat ${i + 1} agent`}
+                            onChange={(id) =>
+                              setSelectedAgents((ids) => {
+                                const next: [string, string] = [...ids]
+                                next[i] = id
+                                return next
+                              })
+                            }
+                          />
+                        </label>
+                      ))}
+                      <Field label="Scenario seed">
+                        <Input
+                          value={seed}
+                          onChange={(e) => setSeed(e.target.value)}
+                          maxLength={200}
+                        />
+                      </Field>
+                      <p className="studio-help">
+                        Commons agents choose a bounded play policy. Every move
+                        uses the same game rules.
+                      </p>
+                    </div>
+                  </>
+                )}
+                {isBrowserGame(document) && (
+                  <div className="studio-section">
+                    <div className="studio-section-label">
+                      <Bot size={13} />
+                      Test Arena seats
+                    </div>
+                    <Field label="Players">
+                      <Select
+                        ariaLabel="Players"
+                        value={String(browserControllers.length)}
+                        disabled={!!browserRun}
+                        onValueChange={(value) => {
+                          const count = Number(value)
+                          setBrowserControllers((current) =>
+                            Array.from(
+                              { length: count },
+                              (_, index) =>
+                                current[index] ?? {
+                                  seatId: `seat-${index + 1}`,
+                                  label: `Player ${index + 1}`,
+                                  kind: 'agent',
+                                  strategy:
+                                    'Play to win, adapt to the opponent, and use only legal actions.',
+                                },
+                            ),
+                          )
+                        }}
+                      >
+                        {Array.from(
+                          {
+                            length:
+                              (document.play?.seats.max ?? 8) -
+                              (document.play?.seats.min ?? 1) +
+                              1,
+                          },
+                          (_, index) => (document.play?.seats.min ?? 1) + index,
+                        ).map((count) => (
+                          <SelectOption
+                            value={String(count)}
+                            key={count}
+                            title={String(count)}
+                          />
+                        ))}
+                      </Select>
+                    </Field>
+                    <div className="studio-controller-list">
+                      {browserControllers.map((controller, index) => (
+                        <div
+                          className="studio-controller"
+                          key={controller.seatId}
+                        >
+                          <div>
+                            <strong>{controller.label}</strong>
+                            {controller.strategyEpoch ? (
+                              <small>Strategy {controller.strategyEpoch}</small>
+                            ) : null}
+                          </div>
+                          {controller.performance ? (
+                            <div className="studio-learning-summary">
+                              <span>
+                                {controller.performance.improving ? (
+                                  <TrendingUp size={14} aria-hidden />
+                                ) : (
+                                  <ArrowRight size={14} aria-hidden />
+                                )}{' '}
+                                {controller.performance.feedbackSamples}{' '}
+                                feedback samples
+                              </span>
+                              <span>
+                                reward{' '}
+                                {controller.performance.cumulativeReward >= 0
+                                  ? '+'
+                                  : ''}
+                                {controller.performance.cumulativeReward.toFixed(
+                                  1,
+                                )}
+                              </span>
+                            </div>
+                          ) : null}
+                          {controller.policyMemory?.preferredDefense ? (
+                            <small className="studio-learned-policy">
+                              Learned defense:{' '}
+                              {controller.policyMemory.preferredDefense}
+                            </small>
+                          ) : null}
+                          <Select
+                            ariaLabel={`${controller.label} controller`}
+                            value={controller.kind}
                             disabled={!!browserRun}
-                            onChange={(event) =>
+                            onValueChange={(kind) =>
                               setBrowserControllers((current) =>
                                 current.map((candidate, candidateIndex) =>
                                   candidateIndex === index
                                     ? {
                                         ...candidate,
-                                        agentId:
-                                          event.target.value || undefined,
+                                        kind: kind as 'human' | 'agent',
+                                        agentId: undefined,
+                                        strategy:
+                                          kind === 'human'
+                                            ? 'Human controlled.'
+                                            : 'Play to win, adapt to the opponent, and use only legal actions.',
                                       }
                                     : candidate,
                                 ),
                               )
                             }
                           >
-                            <option value="">Create a player agent</option>
-                            {agents.map((agent) => (
-                              <option value={agent.agentId} key={agent.agentId}>
-                                {agent.name}
-                              </option>
-                            ))}
-                          </select>
-                          <textarea
-                            rows={2}
-                            aria-label={`${controller.label} strategy`}
-                            value={controller.strategy}
-                            onChange={(event) =>
-                              setBrowserControllers((current) =>
-                                current.map((candidate, candidateIndex) =>
-                                  candidateIndex === index
-                                    ? {
-                                        ...candidate,
-                                        strategy: event.target.value,
-                                      }
-                                    : candidate,
-                                ),
-                              )
-                            }
-                          />
-                          {browserRun ? (
-                            <Button
-                              variant="ghost"
-                              disabled={!!busy || !controller.strategy.trim()}
-                              onClick={() =>
-                                void task('strategy update', () =>
-                                  updateBrowserStrategy(
-                                    controller,
-                                    controller.strategy,
-                                  ),
-                                )
-                              }
-                            >
-                              Coach next move
-                            </Button>
-                          ) : null}
-                        </>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-                {browserRun && browserObservation
-                  ? browserRun.controllers.map((controller) => {
-                      if (controller.kind !== 'human') return null
-                      const actions = actionsForSeat(
-                        browserObservation.actions,
-                        controller.seatId,
-                      )
-                      if (!actions.length) return null
-                      return (
-                        <div
-                          className="studio-human-actions"
-                          key={`actions:${controller.seatId}`}
-                        >
-                          <strong>{controller.label}&apos;s turn</strong>
-                          <div>
-                            {actions.map((action) => (
-                              <Button
-                                key={action.id}
-                                variant="ghost"
-                                disabled={!!busy || browserPlaying}
-                                onClick={() =>
-                                  void task('human move', () =>
-                                    browserHumanDecision(controller, action.id),
+                            <SelectOption value="human" title="Human" />
+                            <SelectOption value="agent" title="Agent" />
+                          </Select>
+                          {controller.kind === 'agent' ? (
+                            <>
+                              <AgentSelect
+                                agents={agents}
+                                ariaLabel={`${controller.label} agent`}
+                                value={controller.agentId ?? ''}
+                                disabled={!!browserRun}
+                                allowNone
+                                noneLabel="Create a player agent"
+                                onChange={(id) =>
+                                  setBrowserControllers((current) =>
+                                    current.map((candidate, candidateIndex) =>
+                                      candidateIndex === index
+                                        ? {
+                                            ...candidate,
+                                            agentId: id || undefined,
+                                          }
+                                        : candidate,
+                                    ),
                                   )
                                 }
-                              >
-                                {action.label}
-                              </Button>
-                            ))}
-                          </div>
+                              />
+                              <Textarea
+                                rows={2}
+                                aria-label={`${controller.label} coaching`}
+                                value={controller.strategy}
+                                onChange={(event) =>
+                                  setBrowserControllers((current) =>
+                                    current.map((candidate, candidateIndex) =>
+                                      candidateIndex === index
+                                        ? {
+                                            ...candidate,
+                                            strategy: event.target.value,
+                                          }
+                                        : candidate,
+                                    ),
+                                  )
+                                }
+                              />
+                              {browserRun ? (
+                                <Button
+                                  variant="ghost"
+                                  disabled={
+                                    !!busy || !controller.strategy.trim()
+                                  }
+                                  onClick={() =>
+                                    void updateBrowserStrategy(
+                                      controller,
+                                      controller.strategy,
+                                    ).catch((cause) =>
+                                      setError(
+                                        cause instanceof Error
+                                          ? cause.message
+                                          : String(cause),
+                                      ),
+                                    )
+                                  }
+                                >
+                                  Coach agent
+                                </Button>
+                              ) : null}
+                            </>
+                          ) : null}
                         </div>
-                      )
-                    })
-                  : null}
-                {!browserRun ? (
-                  <Button
-                    disabled={!!busy || !user || dirty || view !== 'preview'}
-                    onClick={() =>
-                      void task('start playtest', async () => {
-                        await startBrowserRun()
+                      ))}
+                    </div>
+                    {browserRun && browserObservation
+                      ? browserRun.controllers.map((controller) => {
+                          if (controller.kind !== 'human') return null
+                          const actions = actionsForSeat(
+                            browserObservation.actions,
+                            controller.seatId,
+                          )
+                          if (!actions.length) return null
+                          return (
+                            <div
+                              className="studio-human-actions"
+                              key={`actions:${controller.seatId}`}
+                            >
+                              <strong>{controller.label}&apos;s turn</strong>
+                              <div>
+                                {actions.map((action) => (
+                                  <Button
+                                    key={action.id}
+                                    variant="ghost"
+                                    disabled={
+                                      !!busy ||
+                                      browserPlaying ||
+                                      reviewingBrowserRun
+                                    }
+                                    onClick={() =>
+                                      void task('human move', () =>
+                                        browserHumanDecision(
+                                          controller,
+                                          action.id,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    {action.label}
+                                  </Button>
+                                ))}
+                              </div>
+                            </div>
+                          )
+                        })
+                      : null}
+                    {!browserRun ? (
+                      <Button
+                        disabled={
+                          !!busy || !user || dirty || view !== 'preview'
+                        }
+                        onClick={() =>
+                          void task('start playtest', async () => {
+                            await startBrowserRun()
+                          })
+                        }
+                      >
+                        <Play size={13} /> Start session
+                      </Button>
+                    ) : (
+                      <div className="studio-controller-actions">
+                        <Button
+                          disabled={
+                            reviewingBrowserRun ||
+                            (!realtimePreview && browserRun.step >= 200)
+                          }
+                          onClick={() => setBrowserPlaying((active) => !active)}
+                        >
+                          {browserPlaying ? (
+                            <Pause size={13} />
+                          ) : browserDeciding ? (
+                            <Loader2 size={13} className="spin" />
+                          ) : (
+                            <Play size={13} />
+                          )}
+                          {browserPlaying
+                            ? browserDeciding
+                              ? 'Stop after this move'
+                              : 'Pause agents'
+                            : browserDeciding
+                              ? 'Stopping…'
+                              : 'Run agents'}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          disabled={
+                            !!busy ||
+                            reviewingBrowserRun ||
+                            browserDeciding ||
+                            browserPlaying ||
+                            browserRun.step >= 200
+                          }
+                          onClick={() => void runBrowserDecision()}
+                        >
+                          <SkipForward size={13} /> One decision
+                        </Button>
+                      </div>
+                    )}
+                    {browserRun && (
+                      <Button
+                        variant="ghost"
+                        disabled={browserDeciding}
+                        onClick={() => {
+                          setBrowserPlaying(false)
+                          setReviewingBrowserRun(false)
+                          setBrowserRun(undefined)
+                          setBrowserEvents([])
+                          setBrowserObservation(undefined)
+                          setBrowserAction(undefined)
+                          setBrowserControllers(
+                            defaultBrowserControllers(document),
+                          )
+                        }}
+                      >
+                        New session
+                      </Button>
+                    )}
+                    <p className="studio-help">
+                      Private, unrated and not prize eligible. Humans and agents
+                      use the same legal controls. Timed sessions save
+                      diagnostics for review; hosted matches support reconnects.{' '}
+                      {realtimePreview
+                        ? `${frameDecisions} local decisions · five-minute sessions · sampled diagnostics`
+                        : `${browserRun?.step ?? 0} / 200 decisions.`}
+                    </p>
+                    {browserRuns.length ? (
+                      <Field label="Session history">
+                        <Select
+                          ariaLabel="Session history"
+                          placeholder="Choose a prior session"
+                          value={browserRun?.id ?? ''}
+                          disabled={!!busy}
+                          onValueChange={(id) => {
+                            const selected = browserRuns.find(
+                              (run) => run.id === id,
+                            )
+                            if (selected)
+                              void task('resume playtest', () =>
+                                resumeBrowserRun(selected),
+                              )
+                          }}
+                        >
+                          {browserRuns.map((run) => (
+                            <SelectOption
+                              key={run.id}
+                              value={run.id}
+                              title={new Date(run.createdAt).toLocaleString()}
+                              hint={
+                                run.preview?.decisions
+                                  ? `${run.preview.decisions} recorded decisions · ${run.preview.samples} samples`
+                                  : `${run.step} moves`
+                              }
+                            />
+                          ))}
+                        </Select>
+                      </Field>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+              <div hidden={workspaceGroup !== 'recordings'}>
+                {project && (
+                  <div className="studio-section">
+                    <SwitchField
+                      checked={shareRecordings}
+                      onCheckedChange={setShareRecordings}
+                      label="Share recordings"
+                      hint="New recordings become visible to spectators."
+                    />
+                    <RecordingShelf
+                      projectId={project.id}
+                      refresh={recordingsRefresh}
+                      annotations={project.annotations}
+                      onAnnotate={async (
+                        recordingId,
+                        timeMs,
+                        revision,
+                        geometry,
+                        body,
+                      ) => {
+                        const updated = await arcade<StudioProject>(
+                          `projects/${project.id}/annotations`,
+                          {
+                            ...geometry,
+                            body,
+                            revision,
+                            context: {
+                              viewport: { width: 1280, height: 720 },
+                              moment: { recordingId, timeMs },
+                            },
+                          },
+                        )
+                        setProject(updated)
+                        setNotice(
+                          `Annotation saved at ${(timeMs / 1000).toFixed(1)}s.`,
+                        )
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+              <div
+                hidden={workspaceGroup !== 'project'}
+                className="studio-section"
+              >
+                <Button onClick={() => file.current?.click()}>
+                  <Code2 size={13} />
+                  Import game JSON
+                </Button>
+                <input
+                  type="file"
+                  ref={file}
+                  accept="application/json,.json"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f)
+                      void task('import', async () => {
+                        const d = gameDocumentSchema.parse(
+                          JSON.parse(await f.text()),
+                        )
+                        update(d)
+                        setView('preview')
                       })
+                    e.target.value = ''
+                  }}
+                />
+                <p className="studio-help">
+                  <Link href="/docs">
+                    Authoring contract <ArrowUpRight size={14} aria-hidden />
+                  </Link>
+                </p>
+              </div>
+            </>
+          )
+        }
+        right={
+          rightOpen && (
+            <>
+              <div className="studio-tabs">
+                <Tabs
+                  value={right}
+                  onValueChange={(next) => {
+                    setRight(next as typeof right)
+                    if (next === 'history' && project)
+                      void task('history', async () =>
+                        setHistory(
+                          (
+                            await arcade<{ revisions: StudioProject[] }>(
+                              `projects/${project.id}/revisions`,
+                            )
+                          ).revisions,
+                        ),
+                      )
+                  }}
+                  variant="underline"
+                  ariaLabel="Assistant panel"
+                >
+                  <Tab value="copilot">Copilot</Tab>
+                  <Tab value="sessions">Sessions</Tab>
+                  <Tab value="notes" count={visibleNotes.length}>
+                    Notes
+                  </Tab>
+                  <Tab value="history">Revisions</Tab>
+                </Tabs>
+                <div className="studio-tabs-actions">
+                  <button
+                    type="button"
+                    title="New conversation"
+                    aria-label="New conversation"
+                    disabled={!!busy || copilot.loading || !copilotId}
+                    onClick={() => {
+                      setRight('copilot')
+                      void copilot.create()
+                    }}
+                  >
+                    <Plus size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Copilot settings"
+                    title="Copilot settings"
+                    aria-pressed={right === 'settings'}
+                    onClick={() =>
+                      setRight(right === 'settings' ? 'copilot' : 'settings')
                     }
                   >
-                    <Play size={13} /> Start session
-                  </Button>
-                ) : (
-                  <div className="studio-controller-actions">
-                    <Button
-                      disabled={browserRun.step >= 200}
-                      onClick={() => setBrowserPlaying((active) => !active)}
-                    >
-                      {browserPlaying ? (
-                        <Pause size={13} />
-                      ) : browserDeciding ? (
-                        <Loader2 size={13} className="spin" />
-                      ) : (
-                        <Play size={13} />
-                      )}
-                      {browserPlaying
-                        ? browserDeciding
-                          ? 'Stop after this move'
-                          : 'Pause agents'
-                        : browserDeciding
-                          ? 'Stopping…'
-                          : 'Run agents'}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      disabled={
-                        !!busy ||
-                        browserDeciding ||
-                        browserPlaying ||
-                        browserRun.step >= 200
-                      }
-                      onClick={() => void runBrowserDecision()}
-                    >
-                      <SkipForward size={13} /> One decision
-                    </Button>
-                  </div>
-                )}
-                {browserRun && (
-                  <Button
-                    variant="ghost"
-                    disabled={browserDeciding}
-                    onClick={() => {
-                      setBrowserPlaying(false)
-                      setBrowserRun(undefined)
-                      setBrowserEvents([])
-                      setBrowserObservation(undefined)
-                      setBrowserAction(undefined)
-                      setBrowserControllers(defaultBrowserControllers(document))
-                    }}
-                  >
-                    New session
-                  </Button>
-                )}
-                <p className="studio-help">
-                  Private, unrated and not prize eligible. Human controls stay
-                  in this panel so every move can be resumed; agents act
-                  autonomously from the same legal browser observations.{' '}
-                  {browserRun?.step ?? 0} / 200 decisions.
-                </p>
-                {browserRuns.length ? (
-                  <label>
-                    Resume session
-                    <select
-                      value={browserRun?.id ?? ''}
-                      disabled={!!busy}
-                      onChange={(event) => {
-                        const selected = browserRuns.find(
-                          (run) => run.id === event.target.value,
-                        )
-                        if (selected)
-                          void task('resume playtest', () =>
-                            resumeBrowserRun(selected),
-                          )
-                      }}
-                    >
-                      <option value="">Choose a prior session</option>
-                      {browserRuns.map((run) => (
-                        <option key={run.id} value={run.id}>
-                          {new Date(run.createdAt).toLocaleString()} ·{' '}
-                          {run.step} moves
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ) : null}
-              </div>
-            )}
-            {project && (
-              <div className="studio-section">
-                <label className="studio-help">
-                  <input
-                    type="checkbox"
-                    checked={shareRecordings}
-                    onChange={(e) => setShareRecordings(e.target.checked)}
-                  />
-                  Share new recordings with spectators
-                </label>
-                <RecordingShelf
-                  projectId={project.id}
-                  refresh={recordingsRefresh}
-                  annotations={project.annotations}
-                  onAnnotate={async (
-                    recordingId,
-                    timeMs,
-                    revision,
-                    geometry,
-                    body,
-                  ) => {
-                    const updated = await arcade<StudioProject>(
-                      `projects/${project.id}/annotations`,
-                      {
-                        ...geometry,
-                        body,
-                        revision,
-                        context: {
-                          viewport: { width: 1280, height: 720 },
-                          moment: { recordingId, timeMs },
-                        },
-                      },
-                    )
-                    setProject(updated)
-                    setNotice(
-                      `Annotation saved at ${(timeMs / 1000).toFixed(1)}s.`,
-                    )
-                  }}
-                />
-              </div>
-            )}
-            <div className="studio-section">
-              <Button onClick={() => file.current?.click()}>
-                <Code2 size={13} />
-                Import game JSON
-              </Button>
-              <input
-                type="file"
-                ref={file}
-                accept="application/json,.json"
-                hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f)
-                    void task('import', async () => {
-                      const d = gameDocumentSchema.parse(
-                        JSON.parse(await f.text()),
-                      )
-                      update(d)
-                      setView('preview')
-                    })
-                  e.target.value = ''
-                }}
-              />
-              <p className="studio-help">
-                <Link href="/docs">Authoring contract ↗</Link>
-              </p>
-            </div>
-          </>
-        )
-      }
-      right={
-        rightOpen && (
-          <>
-            <div className="studio-tabs">
-              <button
-                onClick={() => setRight('copilot')}
-                className={right === 'copilot' ? 'is-active' : ''}
-              >
-                <Sparkles size={13} />
-                Copilot
-              </button>
-              <button
-                onClick={() => setRight('notes')}
-                className={right === 'notes' ? 'is-active' : ''}
-              >
-                <MessageSquare size={13} />
-                Notes {visibleNotes.length || ''}
-              </button>
-              <button
-                aria-label="Revision history"
-                title="Revision history"
-                onClick={() => {
-                  setRight('history')
-                  if (project)
-                    void task('history', async () =>
-                      setHistory(
-                        (
-                          await arcade<{ revisions: StudioProject[] }>(
-                            `projects/${project.id}/revisions`,
-                          )
-                        ).revisions,
-                      ),
-                    )
-                }}
-                className={right === 'history' ? 'is-active' : ''}
-              >
-                <History size={14} />
-              </button>
-            </div>
-            {right === 'copilot' ? (
-              <div className="studio-copilot">
-                <div className="studio-agent-heading">
-                  <span className="studio-avatar">
-                    <Sparkles size={17} />
-                  </span>
-                  <div>
-                    <strong>Arcade Copilot</strong>
-                    <small>Powered by your Commons agent</small>
-                  </div>
+                    <Settings size={15} />
+                  </button>
                 </div>
-                <div className="studio-conversation">
-                  {messages.length === 0 && (
-                    <div className="studio-copilot-welcome">
-                      <h2>Make something worth playing.</h2>
-                      <p>
-                        Describe a change, select part of the game, or bring a
-                        test result into the conversation.
-                      </p>
-                      <button
-                        onClick={() =>
-                          setPrompt(
-                            'Improve the controls and add clear feedback when the player scores or loses. Keep the current visual style.',
-                          )
-                        }
-                      >
-                        Improve the play experience <ArrowUp size={12} />
-                      </button>
-                      <button
-                        onClick={() => {
-                          setTool('point')
-                          setRight('notes')
-                        }}
-                      >
-                        Point to something to improve <MapPin size={12} />
-                      </button>
-                    </div>
-                  )}
-                  {messages.map((m, i) => (
-                    <div key={i} className={`studio-message ${m.role}`}>
-                      <small>
-                        {m.role === 'user' ? 'You' : 'Arcade Copilot'}
-                      </small>
-                      {m.activities?.length ? (
-                        <div className="studio-agent-activity">
-                          <span>
-                            {m.durationSeconds
-                              ? `Worked for ${m.durationSeconds}s`
-                              : `Used ${m.activities.length} ${m.activities.length === 1 ? 'tool' : 'tools'}`}
-                          </span>
-                          {m.activities.map((activity) => (
-                            <div key={activity.sequence}>
-                              {activity.status === 'running' ? (
-                                <Loader2 size={12} className="spin" />
-                              ) : (
-                                <Check size={12} />
-                              )}
-                              <span>{activity.label}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-                      <p>{m.text}</p>
-                      {m.role === 'assistant' && m.sessionId ? (
-                        <a
-                          href={`https://www.agentcommons.io/studio/agents/${copilotId}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="studio-session-link"
-                        >
-                          View Commons session
-                        </a>
-                      ) : null}
-                    </div>
-                  ))}
-                  {busy === 'copilot' && (
-                    <div role="status">
-                      <div className="studio-thinking">
-                        {elapsed > 4
-                          ? `Worked for ${elapsed}s`
-                          : 'Arcade Copilot is working…'}
-                      </div>
-                      {copilotActivity.length ? (
-                        <div className="studio-agent-activity is-live">
-                          {copilotActivity.map((activity) => (
-                            <div key={activity.sequence}>
-                              {activity.status === 'running' ? (
-                                <Loader2 size={12} className="spin" />
-                              ) : (
-                                <Check size={12} />
-                              )}
-                              <span>{activity.label}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-                <ArcadeComposer
-                  value={prompt}
-                  onChange={setPrompt}
-                  identity={{ ...identity, agents, copilotId }}
-                  onAgentChange={setCopilotId}
+              </div>
+              {right === 'settings' ? (
+                <CopilotSettings
+                  copilot={copilot}
                   busy={!!busy}
-                  context={
-                    project
-                      ? `Revision ${project.revision} · ${visibleNotes.length} notes attached`
-                      : 'Project context'
-                  }
-                  onSubmit={(attachments, model) => {
-                    if (!user || !prompt.trim() || !copilotId) return
-                    const message = prompt
-                    setPrompt('')
-                    void runCopilot(message, attachments, model)
-                  }}
+                  onComputer={() => setComputerOpen(true)}
                 />
-              </div>
-            ) : right === 'notes' ? (
-              <div className="studio-notes">
-                {draft && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      void task('annotation', async () => {
-                        const p = !project || dirty ? await save() : project
-                        setProject(
-                          await arcade<StudioProject>(
-                            `projects/${p.id}/annotations`,
-                            {
-                              ...draft,
-                              context: await annotationContext.current,
-                              body: note,
-                              revision: p.revision,
-                              ...(view === 'test' && run
-                                ? { tick: run.steps }
-                                : {}),
-                            },
-                          ),
-                        )
-                        setDraft(undefined)
-                        setNote('')
-                        setTool('select')
-                      })
+              ) : right === 'sessions' ? (
+                <CopilotSessionList
+                  copilot={copilot}
+                  agentId={copilotId}
+                  busy={!!busy}
+                  onOpen={() => setRight('copilot')}
+                />
+              ) : right === 'copilot' ? (
+                <div className="studio-copilot">
+                  <p className="copilot-session-name" title="Open conversation">
+                    {copilotSessionTitle(copilot)}
+                  </p>
+                  <CopilotReview
+                    copilot={copilot}
+                    projectId={projectId}
+                    busy={!!busy}
+                    dirty={dirty}
+                    onReviewing={(reviewing) => {
+                      if (reviewing)
+                        approvalDraft.current = currentDraft.current
+                      setBusy(reviewing ? 'approval' : '')
                     }}
-                  >
-                    <strong>Note on this revision</strong>
-                    <textarea
-                      autoFocus
-                      aria-label="Annotation text"
-                      placeholder="What would you like to change?"
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      rows={4}
-                    />
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      disabled={!user || !!busy || !note.trim()}
-                    >
-                      Save note
-                    </Button>
-                    <Button variant="ghost" onClick={() => setDraft(undefined)}>
-                      Cancel
-                    </Button>
-                  </form>
-                )}
-                {project?.annotations.map((a, i) => (
-                  <article
-                    key={a.id}
-                    className={a.status === 'resolved' ? 'resolved' : ''}
-                  >
-                    <span className="studio-note-number">{i + 1}</span>
-                    <p>{a.body}</p>
-                    <small>
-                      Revision {a.revision}
-                      {a.revision !== project.revision
-                        ? ' · Earlier revision — review before applying'
-                        : ''}
-                      {a.tick !== undefined ? ` · Turn ${a.tick}` : ''}
-                    </small>
-                    <div>
-                      <button
-                        onClick={() => {
-                          setPrompt(
-                            `Please address this annotation from revision ${a.revision}: ${a.body}`,
-                          )
-                          setRight('copilot')
-                        }}
-                      >
-                        Ask Copilot
-                      </button>
-                      <button
-                        disabled={!!busy}
-                        onClick={() =>
-                          void task('annotation', async () =>
-                            setProject(
-                              await arcade<StudioProject>(
-                                `projects/${project.id}/annotations/${a.id}`,
-                                {
-                                  status:
-                                    a.status === 'open' ? 'resolved' : 'open',
-                                },
-                                'PATCH',
-                              ),
+                    onApplied={async () => {
+                      setPublicationRefresh((value) => value + 1)
+                      const latest = await arcade<StudioProject>(
+                        `projects/${projectId}`,
+                      )
+                      setProject(latest)
+                      if (
+                        currentDraft.current.document ===
+                          approvalDraft.current.document &&
+                        currentDraft.current.source ===
+                          approvalDraft.current.source
+                      ) {
+                        setDocument(latest.document)
+                        setSource(JSON.stringify(latest.document, null, 2))
+                        setPreviewKey((key) => key + 1)
+                        setNotice(`Saved revision ${latest.revision}.`)
+                      } else
+                        setNotice(
+                          `Revision ${latest.revision} was saved. Your unsaved local edits have been kept; review them before saving.`,
+                        )
+                    }}
+                  />
+                  <div className="studio-conversation">
+                    {messages.length === 0 && (
+                      <div className="studio-copilot-welcome">
+                        <h2>Make something worth playing.</h2>
+                        <p>
+                          Describe a change, select part of the game, or bring a
+                          test result into the conversation.
+                        </p>
+                        <button
+                          onClick={() =>
+                            setPrompt(
+                              'Improve the controls and add clear feedback when the player scores or loses. Keep the current visual style.',
+                            )
+                          }
+                        >
+                          Improve the play experience <ArrowUp size={12} />
+                        </button>
+                        <button
+                          onClick={() => {
+                            setTool('point')
+                            setRight('notes')
+                          }}
+                        >
+                          Point to something to improve <MapPin size={12} />
+                        </button>
+                      </div>
+                    )}
+                    {messages.map((m, i) => (
+                      <div key={i} className={`studio-message ${m.role}`}>
+                        <small>
+                          {m.role === 'user' ? 'You' : 'Arcade Copilot'}
+                        </small>
+                        {m.activities?.length ? (
+                          <div className="studio-agent-activity">
+                            <span>
+                              {m.durationSeconds
+                                ? `Worked for ${m.durationSeconds}s`
+                                : `Used ${m.activities.length} ${m.activities.length === 1 ? 'tool' : 'tools'}`}
+                            </span>
+                            {m.activities.map((activity) => (
+                              <div key={activity.sequence}>
+                                {activity.status === 'running' ? (
+                                  <Loader2 size={12} className="spin" />
+                                ) : (
+                                  <Check size={12} />
+                                )}
+                                <span>{activity.label}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                        <p>{m.text}</p>
+                        {m.role === 'assistant' && m.sessionId ? (
+                          <a
+                            href={`https://agentcommons.io/sessions/${encodeURIComponent(m.sessionId)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="studio-session-link"
+                          >
+                            View Commons session
+                          </a>
+                        ) : null}
+                      </div>
+                    ))}
+                    {busy === 'copilot' && (
+                      <div role="status">
+                        <div className="studio-thinking">
+                          {elapsed > 4
+                            ? `Worked for ${elapsed}s`
+                            : 'Arcade Copilot is working…'}
+                        </div>
+                        {copilotActivity.length ? (
+                          <div className="studio-agent-activity is-live">
+                            {copilotActivity.map((activity) => (
+                              <div key={activity.sequence}>
+                                {activity.status === 'running' ? (
+                                  <Loader2 size={12} className="spin" />
+                                ) : (
+                                  <Check size={12} />
+                                )}
+                                <span>{activity.label}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                  <ArcadeComposer
+                    value={prompt}
+                    onChange={setPrompt}
+                    identity={{ ...identity, agents, copilotId }}
+                    onAgentChange={setCopilotId}
+                    busy={!!busy || copilot.loading}
+                    context={
+                      project
+                        ? `Revision ${project.revision} · ${visibleNotes.length} notes attached`
+                        : 'Project context'
+                    }
+                    onSubmit={(attachments, model) => {
+                      if (
+                        !user ||
+                        !prompt.trim() ||
+                        !copilotId ||
+                        copilot.loading ||
+                        copilot.error
+                      )
+                        return
+                      const message = prompt
+                      setPrompt('')
+                      void runCopilot(message, attachments, model)
+                    }}
+                  />
+                </div>
+              ) : right === 'notes' ? (
+                <div className="studio-notes">
+                  {draft && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void task('annotation', async () => {
+                          const p = !project || dirty ? await save() : project
+                          setProject(
+                            await arcade<StudioProject>(
+                              `projects/${p.id}/annotations`,
+                              {
+                                ...draft,
+                                context: await annotationContext.current,
+                                body: note,
+                                revision: p.revision,
+                                ...(view === 'test' && run
+                                  ? { tick: run.steps }
+                                  : {}),
+                              },
                             ),
                           )
-                        }
-                      >
-                        {a.status === 'open' ? 'Resolve' : 'Reopen'}
-                      </button>
-                    </div>
-                  </article>
-                ))}
-                {!draft && !project?.annotations.length && (
-                  <div className="studio-empty">
-                    <MessageSquare size={24} />
-                    <p>Notes stay with the revision.</p>
-                    <small>
-                      Choose a point or region in the preview to start a
-                      conversation.
-                    </small>
-                    <Button onClick={() => setDraft({ x: 0.5, y: 0.5 })}>
-                      Add a note
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="studio-notes">
-                {history.map((p) => (
-                  <article key={`${p.revision}:${p.digest}`}>
-                    <strong>Revision {p.revision}</strong>
-                    <p>{p.document.title}</p>
-                    <small>{new Date(p.updatedAt).toLocaleString()}</small>
-                    <Button
-                      disabled={!!busy}
-                      onClick={() => {
-                        update(p.document)
-                        setView('preview')
-                        setNotice(
-                          `Previewing revision ${p.revision}. Save to create a new revision.`,
-                        )
+                          setDraft(undefined)
+                          setNote('')
+                          setTool('select')
+                        })
                       }}
                     >
-                      Restore as draft
-                    </Button>
-                  </article>
-                ))}
-              </div>
-            )}
-          </>
-        )
-      }
-      bottom={
-        !logsOpen ? undefined : isBrowserGame(document) && browserRun ? (
-          <div className="studio-browser-events">
-            <div className="studio-browser-events-heading">
-              <strong>
-                Browser Test Arena · {browserRun.controllers.length} seats ·
-                private / unrated
-              </strong>
-              <span>
-                {browserEvents.length} decisions ·{' '}
-                {document.play?.mode === 'realtime'
-                  ? 'low-latency policy'
-                  : 'model policy'}
-              </span>
-              <button
-                aria-label="Close test logs"
-                title="Close test logs"
-                onClick={() => setLogsOpen(false)}
-              >
-                <X size={14} />
-              </button>
-            </div>
-            {!browserEvents.length ? (
-              <p className="studio-help">
-                Decisions, measured feedback, latency, and strategy changes will
-                appear here.
-              </p>
-            ) : null}
-            {browserEvents.map((event) => (
-              <details key={event.step}>
-                <summary>
-                  {event.step + 1}. {event.seatId ?? 'seat'} ·{' '}
-                  {event.decision.actionId} · {event.decision.reason}{' '}
-                  {event.feedback ? (
-                    <em className={`studio-feedback ${event.feedback.outcome}`}>
-                      {event.feedback.reward >= 0 ? '+' : ''}
-                      {event.feedback.reward.toFixed(1)}
-                    </em>
-                  ) : null}
-                </summary>
-                <pre>
-                  {JSON.stringify(
-                    {
-                      controller: event.controller,
-                      observation: event.observation,
-                      feedback: event.feedback,
-                      learning: event.decision.learning,
-                      adaptation: event.adaptation,
-                      performance: event.performance,
-                      timing: event.timing,
-                    },
-                    null,
-                    2,
+                      <strong>Note on this revision</strong>
+                      <Textarea
+                        autoFocus
+                        aria-label="Annotation text"
+                        placeholder="What would you like to change?"
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        rows={4}
+                      />
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={!user || !!busy || !note.trim()}
+                      >
+                        Save note
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => setDraft(undefined)}
+                      >
+                        Cancel
+                      </Button>
+                    </form>
                   )}
-                </pre>
-              </details>
-            ))}
-          </div>
-        ) : (
-          view === 'test' && (
-            <>
-              <div className="studio-log-heading">
-                <FlaskConical size={13} />
-                <strong>Test Arena</strong>
+                  {project?.annotations.map((a, i) => (
+                    <article
+                      key={a.id}
+                      className={a.status === 'resolved' ? 'resolved' : ''}
+                    >
+                      <span className="studio-note-number">{i + 1}</span>
+                      <p>{a.body}</p>
+                      <small>
+                        Revision {a.revision}
+                        {a.revision !== project.revision
+                          ? ' · Earlier revision — review before applying'
+                          : ''}
+                        {a.tick !== undefined ? ` · Turn ${a.tick}` : ''}
+                      </small>
+                      <div>
+                        <button
+                          onClick={() => {
+                            setPrompt(
+                              `Please address this annotation from revision ${a.revision}: ${a.body}`,
+                            )
+                            setRight('copilot')
+                          }}
+                        >
+                          Ask Copilot
+                        </button>
+                        <button
+                          disabled={!!busy}
+                          onClick={() =>
+                            void task('annotation', async () =>
+                              setProject(
+                                await arcade<StudioProject>(
+                                  `projects/${project.id}/annotations/${a.id}`,
+                                  {
+                                    status:
+                                      a.status === 'open' ? 'resolved' : 'open',
+                                  },
+                                  'PATCH',
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          {a.status === 'open' ? 'Resolve' : 'Reopen'}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                  {!draft && !project?.annotations.length && (
+                    <div className="studio-empty">
+                      <MessageSquare size={24} />
+                      <p>Notes stay with the revision.</p>
+                      <small>
+                        Choose a point or region in the preview to start a
+                        conversation.
+                      </small>
+                      <Button onClick={() => setDraft({ x: 0.5, y: 0.5 })}>
+                        Add a note
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="studio-notes">
+                  {history.map((p) => (
+                    <article key={`${p.revision}:${p.digest}`}>
+                      <strong>Revision {p.revision}</strong>
+                      <p>{p.document.title}</p>
+                      <small>{new Date(p.updatedAt).toLocaleString()}</small>
+                      <Button
+                        disabled={!!busy}
+                        onClick={() => {
+                          update(p.document)
+                          setView('preview')
+                          setNotice(
+                            `Previewing revision ${p.revision}. Save to create a new revision.`,
+                          )
+                        }}
+                      >
+                        Restore as draft
+                      </Button>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          )
+        }
+        bottom={
+          !logsOpen ? undefined : isBrowserGame(document) && browserRun ? (
+            <div className="studio-browser-events">
+              <div className="studio-browser-events-heading">
+                <strong>
+                  Browser Test Arena · {browserRun.controllers.length} seats ·
+                  private / unrated
+                </strong>
                 <span>
-                  {run
-                    ? `${run.steps} decisions · ${run.status}`
-                    : 'No run started'}
+                  {browserEvents.length}{' '}
+                  {realtimePreview ? 'diagnostic samples' : 'decisions'} ·{' '}
+                  {realtimePreview
+                    ? 'frame-synchronized policy'
+                    : 'model policy'}
                 </span>
-                <select
-                  aria-label="Filter diagnostics"
-                  value={logFilter}
-                  onChange={(e) => setLogFilter(e.target.value)}
+                <button
+                  aria-label={
+                    logsExpanded ? 'Restore preview' : 'Expand test logs'
+                  }
+                  title={logsExpanded ? 'Restore preview' : 'Expand test logs'}
+                  onClick={() => setLogsExpanded(!logsExpanded)}
                 >
-                  <option value="all">All events</option>
-                  <option value="policy">Observations & decisions</option>
-                  <option value="runtime">Actions & state</option>
-                </select>
+                  {logsExpanded ? (
+                    <Minimize2 size={14} />
+                  ) : (
+                    <Maximize2 size={14} />
+                  )}
+                </button>
                 <button
                   aria-label="Close test logs"
                   title="Close test logs"
@@ -2063,401 +2897,492 @@ export function GameStudio({ projectId }: { projectId: string }) {
                 >
                   <X size={14} />
                 </button>
-                {run && (
-                  <button
-                    onClick={() => {
-                      const blob = new Blob([JSON.stringify(run, null, 2)], {
-                          type: 'application/json',
-                        }),
-                        url = URL.createObjectURL(blob)
-                      const a = window.document.createElement('a')
-                      a.href = url
-                      a.download = `${run.runId}.json`
-                      a.click()
-                      URL.revokeObjectURL(url)
-                    }}
-                    aria-label="Export replay"
-                  >
-                    <Download size={14} />
-                  </button>
-                )}
               </div>
-              <div className="studio-log-body">
-                <div className="studio-log-list">
-                  {logs
-                    .filter(
-                      (l) => logFilter === 'all' || l.category === logFilter,
-                    )
-                    .map((l) => (
-                      <button
-                        key={l.sequence}
-                        className={
-                          selected?.sequence === l.sequence ? 'is-active' : ''
-                        }
-                        onClick={() => setSelected(l)}
-                      >
-                        <span>{String(l.sequence).padStart(3, '0')}</span>
-                        <strong>{l.type}</strong>
-                        <small>{l.summary}</small>
-                      </button>
-                    ))}
-                  {!logs.length && (
-                    <p className="studio-help">
-                      Start a test to inspect agent observations, policy
-                      decisions and accepted actions.
-                    </p>
+              {!browserEvents.length ? (
+                <p className="studio-help">
+                  Decisions, measured feedback, latency, and strategy changes
+                  will appear here.
+                </p>
+              ) : null}
+              {browserEvents.map((event, index) => (
+                <BrowserEventRow
+                  key={`${event.epoch ?? 'server'}:${event.step}`}
+                  event={event}
+                  index={index}
+                  sampled={realtimePreview}
+                />
+              ))}
+            </div>
+          ) : (
+            view === 'test' && (
+              <>
+                <div className="studio-log-heading">
+                  <FlaskConical size={13} />
+                  <strong>Test Arena</strong>
+                  <span>
+                    {run
+                      ? `${run.steps} decisions · ${run.status}`
+                      : 'No run started'}
+                  </span>
+                  <Select
+                    ariaLabel="Filter diagnostics"
+                    value={logFilter}
+                    onValueChange={setLogFilter}
+                  >
+                    <SelectOption value="all" title="All events" />
+                    <SelectOption
+                      value="policy"
+                      title="Observations & decisions"
+                    />
+                    <SelectOption value="runtime" title="Actions & state" />
+                  </Select>
+                  <button
+                    aria-label={
+                      logsExpanded ? 'Restore preview' : 'Expand test logs'
+                    }
+                    title={
+                      logsExpanded ? 'Restore preview' : 'Expand test logs'
+                    }
+                    onClick={() => setLogsExpanded(!logsExpanded)}
+                  >
+                    {logsExpanded ? (
+                      <Minimize2 size={14} />
+                    ) : (
+                      <Maximize2 size={14} />
+                    )}
+                  </button>
+                  <button
+                    aria-label="Close test logs"
+                    title="Close test logs"
+                    onClick={() => setLogsOpen(false)}
+                  >
+                    <X size={14} />
+                  </button>
+                  {run && (
+                    <button
+                      onClick={() => {
+                        const blob = new Blob([JSON.stringify(run, null, 2)], {
+                            type: 'application/json',
+                          }),
+                          url = URL.createObjectURL(blob)
+                        const a = window.document.createElement('a')
+                        a.href = url
+                        a.download = `${run.runId}.json`
+                        a.click()
+                        URL.revokeObjectURL(url)
+                      }}
+                      aria-label="Export replay"
+                    >
+                      <Download size={14} />
+                    </button>
                   )}
                 </div>
-                {selected && (
-                  <pre className="studio-log-detail">
-                    {JSON.stringify(selected.data, null, 2)}
-                  </pre>
-                )}
-              </div>
-            </>
+                <div className="studio-log-body">
+                  <div className="studio-log-list">
+                    {logs
+                      .filter(
+                        (l) => logFilter === 'all' || l.category === logFilter,
+                      )
+                      .map((l) => (
+                        <button
+                          key={l.sequence}
+                          className={
+                            selected?.sequence === l.sequence ? 'is-active' : ''
+                          }
+                          onClick={() => setSelected(l)}
+                        >
+                          <span>{String(l.sequence).padStart(3, '0')}</span>
+                          <strong>{l.type}</strong>
+                          <small>{l.summary}</small>
+                        </button>
+                      ))}
+                    {!logs.length && (
+                      <p className="studio-help">
+                        Start a test to inspect agent observations, policy
+                        decisions and accepted actions.
+                      </p>
+                    )}
+                  </div>
+                  {selected && (
+                    <pre className="studio-log-detail">
+                      {JSON.stringify(selected.data, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              </>
+            )
           )
-        )
-      }
-    >
-      {(error || notice) && (
-        <div
-          role={error ? 'alert' : 'status'}
-          className={`studio-banner ${error ? 'error' : ''}`}
-        >
-          <span>{error || notice}</span>
-          {error.includes('credits') && (
-            <a
-              href="https://www.agentcommons.io/settings/billing"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Manage Commons credits ↗
-            </a>
-          )}
-          {notice.startsWith('Published.') && project?.releaseId && (
-            <Link href={`/games/${project.id.replace('prj_', 'gam_')}`}>
-              Open game ↗
-            </Link>
-          )}
-          <button
-            aria-label="Dismiss message"
-            onClick={() => {
-              setError('')
-              setNotice('')
-            }}
+        }
+      >
+        {(error || notice) && (
+          <div
+            role={error ? 'alert' : 'status'}
+            className={`studio-banner ${error ? 'error' : ''}`}
           >
-            <X size={13} />
-          </button>
-        </div>
-      )}
-      <div className="studio-stage-toolbar">
-        <div className="studio-segment">
-          {(isBrowserGame(document)
-            ? (['preview', 'code'] as const)
-            : (['preview', 'code', 'test'] as const)
-          ).map((v) => (
+            <span>{error || notice}</span>
+            {error.includes('credits') && (
+              <a
+                href="https://www.agentcommons.io/settings/billing"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Manage Commons credits <ArrowUpRight size={14} aria-hidden />
+              </a>
+            )}
+            {notice.startsWith('Published.') && project?.releaseId && (
+              <Link href={`/games/${project.id.replace('prj_', 'gam_')}`}>
+                Open game <ArrowUpRight size={14} aria-hidden />
+              </Link>
+            )}
             <button
-              key={v}
-              className={view === v ? 'is-active' : ''}
+              aria-label="Dismiss message"
               onClick={() => {
-                if (v !== 'test') setPlaying(false)
-                setView(v)
+                setError('')
+                setNotice('')
               }}
             >
-              {v === 'preview' ? (
-                <Gamepad2 size={13} />
-              ) : v === 'code' ? (
-                <Code2 size={13} />
-              ) : (
-                <FlaskConical size={13} />
-              )}{' '}
-              {v === 'test' ? 'Test Arena' : v[0]!.toUpperCase() + v.slice(1)}
+              <X size={13} />
             </button>
-          ))}
-        </div>
-        <div className="studio-stage-actions">
-          {!logsOpen && (browserRun || view === 'test')
-            ? icon(<FlaskConical size={14} />, 'Open test logs', () =>
-                setLogsOpen(true),
-              )
-            : null}
-          {!leftOpen &&
-            icon(<Folder size={15} />, 'Open project panel', () =>
-              setLeftOpen(true),
-            )}
-          {view === 'test' ? (
-            <>
-              <Button
-                disabled={!user || !!busy}
-                onClick={() => void task('prepare test', startRun)}
+          </div>
+        )}
+        <div className="studio-stage-toolbar">
+          <div className="studio-segment">
+            {(isBrowserGame(document)
+              ? (['preview', 'code'] as const)
+              : (['preview', 'code', 'test'] as const)
+            ).map((v) => (
+              <button
+                key={v}
+                className={view === v ? 'is-active' : ''}
+                onClick={() => {
+                  if (v !== 'test') setPlaying(false)
+                  setView(v)
+                }}
               >
-                <RotateCcw size={13} />
-                {run ? 'New run' : 'Run agents'}
-              </Button>
-              {run && (
-                <>
-                  {icon(
-                    playing ? <Pause size={15} /> : <Play size={15} />,
-                    playing ? 'Pause test' : 'Continue test',
-                    () => setPlaying(!playing),
-                  )}
-                  <button
-                    className="studio-icon"
-                    aria-label="Step one decision"
-                    disabled={!!busy || playing || run.status !== 'running'}
-                    onClick={() => void task('step', stepRun)}
-                  >
-                    <SkipForward size={15} />
-                  </button>
-                </>
+                {v === 'preview' ? (
+                  <Gamepad2 size={13} />
+                ) : v === 'code' ? (
+                  <Code2 size={13} />
+                ) : (
+                  <FlaskConical size={13} />
+                )}{' '}
+                {v === 'test' ? 'Test Arena' : v[0]!.toUpperCase() + v.slice(1)}
+              </button>
+            ))}
+          </div>
+          <div className="studio-stage-actions">
+            {!logsOpen && (browserRun || view === 'test')
+              ? icon(<FlaskConical size={14} />, 'Open test logs', () =>
+                  setLogsOpen(true),
+                )
+              : null}
+            {!leftOpen &&
+              icon(<Folder size={15} />, 'Open project panel', () =>
+                showLeftPanel(true),
               )}
-            </>
-          ) : (
-            <>
-              {icon(
-                <MousePointer2 size={15} />,
-                'Interact with game',
-                () => setTool('select'),
-                tool === 'select',
-              )}
-              {icon(
-                <MapPin size={15} />,
-                'Point annotation',
-                () => {
-                  setTool('point')
-                  setRight('notes')
-                  setRightOpen(true)
-                },
-                tool === 'point',
-              )}
-              {icon(
-                <Scan size={15} />,
-                'Region annotation',
-                () => {
-                  setTool('region')
-                  setRight('notes')
-                  setRightOpen(true)
-                },
-                tool === 'region',
-              )}
-              {icon(<span>−</span>, 'Zoom out', () =>
-                setZoom((z) => Math.max(0.5, z - 0.1)),
-              )}
-              <span className="studio-help">{Math.round(zoom * 100)}%</span>
-              {icon(<span>+</span>, 'Zoom in', () =>
-                setZoom((z) => Math.min(2, z + 0.1)),
-              )}
-              {icon(<RotateCcw size={14} />, 'Restart preview', () =>
-                setPreviewKey((k) => k + 1),
-              )}
-              {icon(
-                fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />,
-                fullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview',
-                () => {
-                  if (globalThis.document.fullscreenElement)
-                    void globalThis.document.exitFullscreen()
-                  else void previewStageRef.current?.requestFullscreen()
-                },
-                fullscreen,
-              )}
-            </>
-          )}
-        </div>
-      </div>
-      {view === 'code' ? (
-        isBrowserGame(document) ? (
-          // Generated source is shown in the same window chrome Commons uses
-          // for an agent's code project, so a game reads as a work product
-          // rather than as a text box inside a settings panel.
-          <CommonsWindow
-            className="studio-window"
-            tone="dark"
-            title={`${title} — source`}
-            status={`${document.files.length} file${document.files.length === 1 ? '' : 's'} · ${sourceSize}`}
-          >
-            <CodeFileBrowser
-              files={document.files}
-              onChange={(path, content) =>
-                update({
-                  files: document.files.map((f) =>
-                    f.path === path ? { ...f, content } : f,
+            {view === 'test' ? (
+              <>
+                <Button
+                  disabled={!user || !!busy}
+                  onClick={() => void task('prepare test', startRun)}
+                >
+                  <RotateCcw size={13} />
+                  {run ? 'New run' : 'Run agents'}
+                </Button>
+                {run && (
+                  <>
+                    {icon(
+                      playing ? <Pause size={15} /> : <Play size={15} />,
+                      playing ? 'Pause test' : 'Continue test',
+                      () => setPlaying(!playing),
+                    )}
+                    <button
+                      className="studio-icon"
+                      aria-label="Step one decision"
+                      disabled={!!busy || playing || run.status !== 'running'}
+                      onClick={() => void task('step', stepRun)}
+                    >
+                      <SkipForward size={15} />
+                    </button>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                {icon(
+                  <MousePointer2 size={15} />,
+                  'Interact with game',
+                  () => setTool('select'),
+                  tool === 'select',
+                )}
+                {icon(
+                  <MapPin size={15} />,
+                  'Point annotation',
+                  () => {
+                    setTool('point')
+                    setRight('notes')
+                    showRightPanel(true)
+                  },
+                  tool === 'point',
+                )}
+                {icon(
+                  <Scan size={15} />,
+                  'Region annotation',
+                  () => {
+                    setTool('region')
+                    setRight('notes')
+                    showRightPanel(true)
+                  },
+                  tool === 'region',
+                )}
+                <CanvasToolButton
+                  label="Zoom out"
+                  onClick={zoomOut}
+                  disabled={zoom <= ZOOM_MIN}
+                >
+                  <span>−</span>
+                </CanvasToolButton>
+                <button
+                  type="button"
+                  className="studio-help studio-zoom-reset"
+                  onClick={resetZoom}
+                  title="Fit preview to stage"
+                  aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to fit`}
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <CanvasToolButton
+                  label="Zoom in"
+                  onClick={zoomIn}
+                  disabled={zoom >= ZOOM_MAX}
+                >
+                  <span>+</span>
+                </CanvasToolButton>
+                {icon(<RotateCcw size={14} />, 'Restart preview', () =>
+                  setPreviewKey((k) => k + 1),
+                )}
+                {icon(
+                  fullscreen ? (
+                    <Minimize2 size={14} />
+                  ) : (
+                    <Maximize2 size={14} />
                   ),
-                })
-              }
-            />
-          </CommonsWindow>
-        ) : (
-          <div className="studio-code">
-            <div>
-              <Code2 size={13} />
-              game.json
-              <Button
-                onClick={() =>
-                  void task('compile', async () => {
-                    update(gameDocumentSchema.parse(JSON.parse(source)))
-                    setView('preview')
+                  fullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview',
+                  () => {
+                    if (globalThis.document.fullscreenElement)
+                      void globalThis.document.exitFullscreen()
+                    else void previewStageRef.current?.requestFullscreen()
+                  },
+                  fullscreen,
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        {view === 'code' ? (
+          isBrowserGame(document) ? (
+            // Generated source is shown in the same window chrome Commons uses
+            // for an agent's code project, so a game reads as a work product
+            // rather than as a text box inside a settings panel.
+            <CommonsWindow
+              className="studio-window"
+              tone="dark"
+              title={`${title} — source`}
+              status={`${document.files.length} file${document.files.length === 1 ? '' : 's'} · ${sourceSize}`}
+            >
+              <StudioCodeEditor
+                files={document.files}
+                onChange={(path, content) =>
+                  update({
+                    files: document.files.map((f) =>
+                      f.path === path ? { ...f, content } : f,
+                    ),
                   })
                 }
-              >
-                Compile preview
-              </Button>
-            </div>
-            <textarea
-              aria-label="Game document source"
-              spellCheck={false}
-              value={source}
-              onChange={(e) => setSource(e.target.value)}
-            />
-          </div>
-        )
-      ) : (
-        <div className="studio-preview-stage" ref={previewStageRef}>
-          {fullscreen ? (
-            <button
-              className="studio-fullscreen-exit"
-              onClick={() => void globalThis.document.exitFullscreen()}
-            >
-              <Minimize2 size={15} /> Exit fullscreen
-            </button>
-          ) : null}
-          <div className="studio-preview-meta">
-            <span>
-              {view === 'test'
-                ? `Test run · revision ${run?.revision ?? '—'}`
-                : 'Compiled game preview'}
-            </span>
-            <span>
-              {isBrowserGame(document)
-                ? 'Browser project'
-                : `${document.boardSize} × ${document.boardSize} · Turn based`}
-            </span>
-          </div>
-          <div
-            className="studio-preview-frame"
-            style={{
-              transform: `scale(${zoom})`,
-              transformOrigin: 'top center',
-            }}
-          >
-            {browserRun && browserAction ? (
-              <div
-                className={`studio-live-action${browserAction.fallback ? ' is-fallback' : ''}`}
-                aria-live="polite"
-              >
-                <Bot size={14} />
-                <span>
-                  <strong>{browserAction.seat}</strong>
-                  {browserAction.action}
-                </span>
-                {browserAction.fallback ? (
-                  <small>service fallback</small>
-                ) : null}
+              />
+            </CommonsWindow>
+          ) : (
+            <div className="studio-code">
+              <div>
+                <Code2 size={13} />
+                game.json
+                <Button
+                  onClick={() =>
+                    void task('compile', async () => {
+                      update(gameDocumentSchema.parse(JSON.parse(source)))
+                      setView('preview')
+                    })
+                  }
+                >
+                  Compile preview
+                </Button>
               </div>
+              <StudioCodeEditor
+                files={[{ path: 'game.json', content: source }]}
+                onChange={(_path, content) => setSource(content)}
+              />
+            </div>
+          )
+        ) : (
+          <div className="studio-preview-stage" ref={previewStageRef}>
+            {fullscreen ? (
+              <button
+                className="studio-fullscreen-exit"
+                onClick={() => void globalThis.document.exitFullscreen()}
+              >
+                <Minimize2 size={15} /> Exit fullscreen
+              </button>
             ) : null}
-            {/* A live browser run must keep the shared frame interactive so
+            <div className="studio-preview-meta">
+              <span>
+                {view === 'test'
+                  ? `Test run · revision ${run?.revision ?? '—'}`
+                  : 'Compiled game preview'}
+              </span>
+              <span>
+                {isBrowserGame(document)
+                  ? 'Browser project'
+                  : `${document.boardSize} × ${document.boardSize} · Turn based`}
+              </span>
+            </div>
+            <div className="studio-preview-viewport" ref={viewportRef}>
+              <div className="studio-preview-frame" style={frameStyle}>
+                {browserRun && browserAction ? (
+                  <div
+                    className={`studio-live-action${browserAction.fallback ? ' is-fallback' : ''}`}
+                    aria-live="polite"
+                  >
+                    <Bot size={14} />
+                    <span>
+                      <strong>{browserAction.seat}</strong>
+                      {browserAction.action}
+                    </span>
+                    {browserAction.fallback ? (
+                      <small>service fallback</small>
+                    ) : null}
+                  </div>
+                ) : null}
+                {/* A live browser run must keep the shared frame interactive so
                 its animation clocks run. The sibling shield blocks unlogged
                 pointer input without enabling the frame's freeze mode. */}
-            <CompiledArtifactFrame
-              ref={compiledRef}
-              onRecording={(recording) =>
-                void saveInteractionRecording(recording)
-              }
-              preview={
-                compiled.html
-                  ? { type: 'html', html: compiled.html }
-                  : {
-                      type: 'unavailable',
-                      error: `The source could not compile: ${compiled.error} Check the entry file and local imports, or ask your copilot to fix the project.`,
-                    }
-              }
-              interactive={tool === 'select'}
-              title={`${document.title} compiled game`}
-              revision={`${previewKey}:${view}:${run?.steps ?? 0}`}
-            />
-            {browserRun ? (
-              <div
-                className="studio-agent-input-shield"
-                aria-hidden="true"
-                title="Use the Test Arena controls while this session is running"
-              />
-            ) : null}
-            <AnnotationLayer
-              tool={view === 'test' ? 'select' : tool}
-              notes={visibleNotes}
-              onCreate={(g) => {
-                const frame = compiledRef.current
-                const moment = frame?.moment()
-                annotationContext.current = frame
-                  ? Promise.all([
-                      frame.observe(),
-                      frame
-                        .snapshot()
-                        .then(async (snapshot) => {
-                          if (!project || dirty) return undefined
-                          const saved = await storeRecording(
-                            project.id,
-                            project.revision,
-                            snapshot,
-                            false,
-                          )
-                          setRecordingsRefresh((r) => r + 1)
-                          return saved.id
-                        })
-                        .catch((error) => {
-                          setNotice(
-                            error instanceof Error
-                              ? error.message
-                              : 'Could not save the annotation snapshot.',
-                          )
-                          return undefined
-                        }),
-                    ])
-                      .then(([observation, snapshotRecordingId]) => ({
-                        viewport: { width: 1280, height: 720 },
-                        moment,
-                        observation,
-                        snapshotRecordingId,
-                      }))
-                      .catch(() => ({
-                        viewport: { width: 1280, height: 720 },
-                        moment,
-                      }))
-                  : undefined
-                setDraft(g)
-                setRight('notes')
-                setRightOpen(true)
-              }}
-              onSelect={(a) => {
-                setRight('notes')
-                setRightOpen(true)
-                setNotice(a.body)
-              }}
-            />
-          </div>
-          <div className="studio-preview-footer">
-            <span className="studio-status-dot" />
-            {view === 'test'
-              ? run?.status === 'completed'
-                ? 'Run complete · replay available below'
-                : playing
-                  ? 'Agents are playing'
-                  : 'Test paused'
-              : tool !== 'select'
-                ? `Click${tool === 'region' ? ' and drag' : ''} to annotate`
-                : isBrowserGame(document) && browserRun
-                  ? browserPlaying
-                    ? `${browserRun.controllers.filter((controller) => controller.kind === 'agent').length} agents are playing · human turns use the legal-action panel`
-                    : `Session paused at decision ${browserRun.step}`
-                  : 'Play directly in the preview'}
-            <span className="studio-preview-trust">
+                <CompiledArtifactFrame
+                  recordingLabels={{
+                    start: (
+                      <>
+                        <Circle size={12} aria-hidden="true" /> Record
+                        interaction
+                      </>
+                    ),
+                    stop: (
+                      <>
+                        <Square size={12} aria-hidden="true" /> Stop recording
+                      </>
+                    ),
+                    dismissError: <X size={14} aria-hidden="true" />,
+                  }}
+                  key={previewKey}
+                  ref={compiledRef}
+                  onRecording={(recording) =>
+                    void saveInteractionRecording(recording)
+                  }
+                  preview={
+                    compiled.html
+                      ? { type: 'html', html: compiled.html }
+                      : {
+                          type: 'unavailable',
+                          error: `The source could not compile: ${compiled.error} Check the entry file and local imports, or ask your copilot to fix the project.`,
+                        }
+                  }
+                  interactive={tool === 'select' && !reviewingBrowserRun}
+                  title={`${document.title} compiled game`}
+                  revision={`${previewKey}:${view}:${run?.steps ?? 0}`}
+                />
+                {browserRun && !isManagedBrowserGame(document) ? (
+                  <div
+                    className="studio-agent-input-shield"
+                    aria-hidden="true"
+                    title="Use the Test Arena controls while this session is running"
+                  />
+                ) : null}
+                <AnnotationLayer
+                  tool={view === 'test' ? 'select' : tool}
+                  notes={visibleNotes}
+                  onCreate={(g) => {
+                    const frame = compiledRef.current
+                    const moment = frame?.moment()
+                    annotationContext.current = frame
+                      ? Promise.all([
+                          frame.observe(),
+                          frame
+                            .snapshot()
+                            .then(async (snapshot) => {
+                              if (!project || dirty) return undefined
+                              const saved = await storeRecording(
+                                project.id,
+                                project.revision,
+                                snapshot,
+                                false,
+                              )
+                              setRecordingsRefresh((r) => r + 1)
+                              return saved.id
+                            })
+                            .catch((error) => {
+                              setNotice(
+                                error instanceof Error
+                                  ? error.message
+                                  : 'Could not save the annotation snapshot.',
+                              )
+                              return undefined
+                            }),
+                        ])
+                          .then(([observation, snapshotRecordingId]) => ({
+                            viewport: { width: 1280, height: 720 },
+                            moment,
+                            observation,
+                            snapshotRecordingId,
+                          }))
+                          .catch(() => ({
+                            viewport: { width: 1280, height: 720 },
+                            moment,
+                          }))
+                      : undefined
+                    setDraft(g)
+                    setRight('notes')
+                    showRightPanel(true)
+                  }}
+                  onSelect={(a) => {
+                    setRight('notes')
+                    showRightPanel(true)
+                    setNotice(a.body)
+                  }}
+                />
+              </div>
+            </div>
+            <div className="studio-preview-footer">
+              <span className="studio-status-dot" />
               {view === 'test'
-                ? 'Authoritative test state'
-                : 'Isolated preview'}
-            </span>
+                ? run?.status === 'completed'
+                  ? 'Run complete · replay available below'
+                  : playing
+                    ? 'Agents are playing'
+                    : 'Test paused'
+                : tool !== 'select'
+                  ? `Click${tool === 'region' ? ' and drag' : ''} to annotate`
+                  : isBrowserGame(document) && browserRun
+                    ? browserPlaying
+                      ? `${browserRun.controllers.filter((controller) => controller.kind === 'agent').length} agents are playing · human turns use the legal-action panel`
+                      : `Session paused · ${realtimePreview ? frameDecisions : browserRun.step} decisions`
+                    : 'Play directly in the preview'}
+              <span className="studio-preview-trust">
+                {view === 'test'
+                  ? 'Authoritative test state'
+                  : 'Isolated preview'}
+              </span>
+            </div>
           </div>
-        </div>
-      )}
-    </CanvasShell>
+        )}
+      </CanvasShell>
+    </main>
   )
 }
 
@@ -2505,121 +3430,7 @@ function stateForSeat(state: unknown, seatId: string): unknown {
   return (observations as Record<string, unknown>)[seatId] ?? state
 }
 
-function numberAt(state: unknown, path: readonly string[]): number | undefined {
-  let value = state
-  for (const key of path) {
-    if (!value || typeof value !== 'object') return undefined
-    value = (value as Record<string, unknown>)[key]
-  }
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function textAt(state: unknown, path: readonly string[]): string | undefined {
-  let value = state
-  for (const key of path) {
-    if (!value || typeof value !== 'object') return undefined
-    value = (value as Record<string, unknown>)[key]
-  }
-  return typeof value === 'string' ? value : undefined
-}
-
-function transitionFeedback(
-  before: unknown,
-  after: unknown,
-  actionId: string,
-  observedAfterMs: number,
-): BrowserFeedback {
-  const metrics: Record<string, number> = {}
-  let reward = 0
-  const measure = (
-    name: string,
-    path: readonly string[],
-    rewardWeight: number,
-  ) => {
-    const prior = numberAt(before, path)
-    const current = numberAt(after, path)
-    if (prior === undefined || current === undefined) return
-    const delta = current - prior
-    metrics[name] = delta
-    reward += delta * rewardWeight
-  }
-  measure('ownLivesDelta', ['me', 'lives'], 2)
-  measure('opponentLivesDelta', ['opponent', 'lives'], -2)
-  measure('ownHitsDelta', ['me', 'shotsHit'], 1)
-  measure('opponentHitsDelta', ['opponent', 'shotsHit'], -1)
-  measure('scoreDelta', ['score'], 1)
-  const winner = textAt(after, ['winner'])
-  const me = textAt(after, ['me', 'id'])
-  if (winner && me) reward += winner === me ? 5 : -5
-  const rounded = Math.round(reward * 100) / 100
-  const outcome =
-    rounded > 0
-      ? ('positive' as const)
-      : rounded < 0
-        ? ('negative' as const)
-        : Object.keys(metrics).length
-          ? ('neutral' as const)
-          : ('unknown' as const)
-  const changed = Object.entries(metrics)
-    .filter(([, delta]) => delta !== 0)
-    .map(([name, delta]) => `${name} ${delta >= 0 ? '+' : ''}${delta}`)
-  return {
-    actionId,
-    outcome,
-    reward: rounded,
-    summary: changed.length
-      ? `Observed ${changed.join(', ')} after the prior action.`
-      : `No measurable outcome change was visible after the prior action.`,
-    observedAfterMs: Math.max(0, Math.round(observedAfterMs)),
-    metrics,
-  }
-}
-
-function enrichRealtimeState(state: unknown): unknown {
-  if (!state || typeof state !== 'object' || Array.isArray(state)) return state
-  const source = state as Record<string, unknown>
-  const me =
-    source.me && typeof source.me === 'object'
-      ? (source.me as Record<string, unknown>)
-      : undefined
-  const bullets = Array.isArray(source.bullets) ? source.bullets : []
-  const meX = typeof me?.x === 'number' ? me.x : undefined
-  const meId = typeof me?.id === 'string' ? me.id : undefined
-  const incomingThreats = bullets.flatMap((candidate) => {
-    if (!candidate || typeof candidate !== 'object' || meX === undefined)
-      return []
-    const bullet = candidate as Record<string, unknown>
-    if (
-      typeof bullet.x !== 'number' ||
-      typeof bullet.vx !== 'number' ||
-      bullet.vx === 0 ||
-      (meId && bullet.owner === meId)
-    )
-      return []
-    const seconds = (meX - bullet.x) / bullet.vx
-    if (!Number.isFinite(seconds) || seconds < 0) return []
-    return [
-      {
-        owner: typeof bullet.owner === 'string' ? bullet.owner : undefined,
-        distance: Math.round(Math.abs(meX - bullet.x)),
-        timeToImpactMs: Math.round(seconds * 1000),
-        ...(typeof bullet.y === 'number' ? { y: bullet.y } : {}),
-      },
-    ]
-  })
-  return {
-    ...source,
-    arcadeDecisionContext: {
-      capturedAt: new Date().toISOString(),
-      incomingThreats,
-      urgency: incomingThreats.some((threat) => threat.timeToImpactMs <= 500)
-        ? 'immediate'
-        : incomingThreats.length
-          ? 'approaching'
-          : 'clear',
-    },
-  }
-}
+const { enrich: enrichRealtimeState } = createBrowserPolicy()
 
 async function waitForPreview(
   ref: React.RefObject<CompiledFrameHandle | null>,

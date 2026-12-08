@@ -1,4 +1,14 @@
 import { ControlClient } from '@common-arcade/control-client'
+import { errorMessage } from './error-message'
+export class ArcadeApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'ArcadeApiError'
+  }
+}
 export async function arcade<T>(
   path: string,
   body?: unknown,
@@ -12,11 +22,19 @@ export async function arcade<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   })
-  const result = await response.json()
-  if (!response.ok)
+  const text = await response.text()
+  let result
+  try {
+    result = JSON.parse(text)
+  } catch {
     throw new Error(
-      result.detail ?? result.error ?? 'Request failed. Please retry.',
+      response.ok
+        ? 'Arcade returned an invalid response. Please retry.'
+        : `Arcade is temporarily unavailable (HTTP ${response.status}). Please retry.`,
     )
+  }
+  if (!response.ok)
+    throw new ArcadeApiError(errorMessage(result), response.status)
   return result as T
 }
 
@@ -46,21 +64,26 @@ export async function arcadeCopilot(
   request: {
     message: string
     agentId: string
+    sessionId?: string
+    approvalMode?: 'manual' | 'automatic' | 'read-only'
+    computerEnabled?: boolean
     attachments?: { fileId: string }[]
     model?: { provider: string; modelId: string }
   },
   options: {
     signal?: AbortSignal
+    onStarted?: (sessionId: string) => void
     onWait?: (seconds: number) => void
     onUpdate?: (events: CopilotActivity[]) => void
   } = {},
 ): Promise<CopilotResult> {
-  const started = await arcade<{ jobId?: string }>(
+  const started = await arcade<{ jobId?: string; sessionId?: string }>(
     `projects/${projectId}/copilot`,
     request,
   )
   if (!started.jobId)
     throw new Error('The build could not be started. Please retry.')
+  if (started.sessionId) options.onStarted?.(started.sessionId)
   const startedAt = Date.now()
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, 2000))

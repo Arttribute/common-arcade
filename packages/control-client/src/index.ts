@@ -26,6 +26,45 @@ import {
   type Replay,
 } from '@common-arcade/protocol'
 
+/** Seat-visible context for one engaged strategy review. */
+export interface StrategyReviewContext {
+  readonly requestId: string
+  readonly controllerId: string
+  readonly matchId: string
+  readonly seatId: string
+  readonly mode: string
+  readonly status: string
+  readonly strategy: string
+  readonly strategyEpoch: number
+  readonly executableStrategy?: JsonValue
+  readonly lastReason?: string
+  readonly engaged: boolean
+  readonly leaseExpiresAt: string | null
+  readonly decisionPoint: {
+    readonly ready: boolean
+    readonly stateSequence: number
+    readonly turn?: number
+    readonly deadlineAt?: string
+  }
+  readonly observation: {
+    readonly state: JsonValue
+    readonly actions: readonly { readonly id: string; readonly label: string }[]
+  }
+  readonly performance: Record<string, JsonValue>
+  readonly history: readonly Record<string, JsonValue>[]
+  readonly cadence: {
+    readonly refreshMs: number
+    readonly leaseMs: number
+    readonly turnPlanningMs: number
+    readonly maxDecisionsPerSecond: number
+  }
+  readonly series: {
+    readonly round: number
+    readonly maximumRounds: number
+    readonly scores: Record<string, number>
+  }
+}
+
 export interface ControlClientOptions {
   readonly baseUrl: string
   readonly fetch?: typeof globalThis.fetch
@@ -42,6 +81,8 @@ export interface ArcadeStatus {
 }
 
 export interface GameList {
+  /** Mutable curation metadata, separate from canonical game manifests. */
+  readonly catalog?: Readonly<Record<string, { readonly isFeatured: boolean }>>
   readonly games: readonly GameManifest[]
   readonly nextCursor: string | null
 }
@@ -91,6 +132,16 @@ export interface ClaimSeatInput {
   readonly seatId: string
   readonly controllerId: string
   readonly controllerKind?: 'human' | 'agent'
+}
+
+export interface ReleaseSeatInput {
+  readonly matchId: string
+  readonly seatId: string
+  readonly expectedControllerId: string
+}
+export interface ChangeSeatControllerInput extends ReleaseSeatInput {
+  readonly controllerId: string
+  readonly controllerKind: 'human' | 'agent'
 }
 
 export interface JoinMatchInput {
@@ -176,10 +227,12 @@ export class ControlClient {
     const body = (await this.request('/v1/games', { signal })) as {
       games: unknown[]
       nextCursor: string | null
+      catalog?: Record<string, { isFeatured: boolean }>
     }
     return {
       games: body.games.map((game) => gameManifestSchema.parse(game)),
       nextCursor: body.nextCursor,
+      ...(body.catalog ? { catalog: body.catalog } : {}),
     }
   }
 
@@ -231,6 +284,33 @@ export class ControlClient {
     )
   }
 
+  async testRuntime(
+    projectId: string,
+    input: {
+      seed?: string
+      steps?: number
+      configuration?: JsonValue
+      actions?: { step: number; seat: number; action: JsonValue }[]
+    } = {},
+  ): Promise<unknown> {
+    return this.request(`/v1/projects/${encodeURIComponent(projectId)}/runs`, {
+      method: 'POST',
+      body: input,
+    })
+  }
+
+  async abandonMatch(
+    matchId: string,
+    signal?: AbortSignal,
+  ): Promise<MatchDescriptor> {
+    return matchDescriptorSchema.parse(
+      await this.request(`/v1/matches/${encodeURIComponent(matchId)}`, {
+        method: 'DELETE',
+        signal,
+      }),
+    )
+  }
+
   async findMatch(
     input: FindMatchInput,
     signal?: AbortSignal,
@@ -248,8 +328,14 @@ export class ControlClient {
     }
   }
 
-  async listLiveMatches(signal?: AbortSignal): Promise<readonly LiveMatch[]> {
-    const body = (await this.request('/v1/matches', { signal })) as {
+  async listLiveMatches(
+    signal?: AbortSignal,
+    scope: 'public' | 'mine' = 'public',
+  ): Promise<readonly LiveMatch[]> {
+    const body = (await this.request(
+      scope === 'mine' ? '/v1/matches?scope=mine' : '/v1/matches',
+      { signal },
+    )) as {
       matches: Array<{
         gameId: string
         gameTitle: string
@@ -304,6 +390,32 @@ export class ControlClient {
           },
           signal,
         },
+      ),
+    )
+  }
+
+  async releaseSeat(
+    input: ReleaseSeatInput,
+    signal?: AbortSignal,
+  ): Promise<MatchDescriptor> {
+    const { matchId, seatId, ...body } = input
+    return matchDescriptorSchema.parse(
+      await this.request(
+        `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/release`,
+        { method: 'POST', body, signal },
+      ),
+    )
+  }
+
+  async changeSeatController(
+    input: ChangeSeatControllerInput,
+    signal?: AbortSignal,
+  ): Promise<MatchDescriptor> {
+    const { matchId, seatId, ...body } = input
+    return matchDescriptorSchema.parse(
+      await this.request(
+        `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/controller`,
+        { method: 'POST', body, signal },
       ),
     )
   }
@@ -448,6 +560,23 @@ export class ControlClient {
       headers: { 'If-Match': String(revision) },
     }) as Promise<StudioProject>
   }
+  async getProjectPublication(
+    id: string,
+  ): Promise<{ projectId: string; isPublished: boolean }> {
+    return this.request(
+      `/v1/projects/${encodeURIComponent(id)}/publication`,
+    ) as Promise<{ projectId: string; isPublished: boolean }>
+  }
+  async unpublishProject(
+    id: string,
+    revision: number,
+  ): Promise<{ projectId: string; isPublished: boolean }> {
+    return this.request(`/v1/projects/${encodeURIComponent(id)}/unpublish`, {
+      method: 'POST',
+      body: {},
+      headers: { 'If-Match': String(revision) },
+    }) as Promise<{ projectId: string; isPublished: boolean }>
+  }
   async publishProject(id: string, revision: number): Promise<StudioRelease> {
     return this.request(`/v1/projects/${encodeURIComponent(id)}/publish`, {
       method: 'POST',
@@ -535,6 +664,93 @@ export class ControlClient {
       `/v1/projects/${encodeURIComponent(projectId)}/browser-runs`,
     )
   }
+  async coachBrowserAgent(
+    runId: string,
+    seatId: string,
+    prompt: string,
+    observation: { state: JsonValue; actions: { id: string; label: string }[] },
+  ): Promise<unknown> {
+    return this.request(
+      `/v1/studio/browser-runs/${encodeURIComponent(runId)}/controllers/${encodeURIComponent(seatId)}/coach`,
+      { method: 'POST', body: { prompt, observation } },
+    )
+  }
+
+  /**
+   * Open a strategy review for an owned agent seat. Returns the seat-visible
+   * observation, running script, performance since the last review and the
+   * loop cadence. With `waitForDecisionPoint`, turn-based seats wait (bounded)
+   * until they can act, and hold that move until the update arrives.
+   */
+  async openStrategyReview(
+    matchId: string,
+    seatId: string,
+    options: { agentId?: string; waitForDecisionPoint?: boolean } = {},
+  ): Promise<StrategyReviewContext> {
+    return this.request(
+      `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/strategy/requests`,
+      { method: 'POST', body: options },
+    ) as Promise<StrategyReviewContext>
+  }
+
+  /** Keep or replace the strategy script executed for the seat. Execution stops if updates stop. */
+  async updateSeatStrategy(
+    matchId: string,
+    seatId: string,
+    input: {
+      requestId: string
+      controllerId: string
+      update:
+        | { decision: 'keep'; reason: string }
+        | {
+            decision: 'replace'
+            strategy: string
+            reason: string
+            executableStrategy: JsonValue
+          }
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/strategy`,
+      { method: 'PUT', body: input },
+    ) as Promise<Record<string, unknown>>
+  }
+
+  async cancelStrategyReview(
+    matchId: string,
+    seatId: string,
+    requestId: string,
+  ): Promise<void> {
+    await this.request(
+      `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/strategy/requests/${encodeURIComponent(requestId)}`,
+      { method: 'DELETE' },
+    )
+  }
+
+  /** Run one review with an owned Commons agent (Commons sign-in only). */
+  async reviewLiveAgentStrategy(
+    matchId: string,
+    seatId: string,
+    input: { agentId: string; note?: string; sessionId?: string },
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/strategy/review`,
+      { method: 'POST', body: input },
+    ) as Promise<Record<string, unknown>>
+  }
+
+  async coachLiveAgent(
+    matchId: string,
+    seatId: string,
+    agentId: string,
+    prompt: string,
+  ): Promise<unknown> {
+    return this.request(
+      `/v1/matches/${encodeURIComponent(matchId)}/seats/${encodeURIComponent(seatId)}/coach`,
+      { method: 'POST', body: { agentId, prompt } },
+    )
+  }
+
   async updateBrowserStrategy(
     runId: string,
     seatId: string,
@@ -577,7 +793,16 @@ export class ControlClient {
         signal: options.signal,
       },
     )
-    const body: unknown = await response.json()
+    let body: unknown
+    try {
+      body = JSON.parse(await response.text())
+    } catch {
+      throw new Error(
+        response.ok
+          ? 'Common Arcade returned an invalid JSON response.'
+          : `Common Arcade is temporarily unavailable (HTTP ${response.status}). Please retry.`,
+      )
+    }
     if (!response.ok) {
       const parsed = problemDetailsSchema.safeParse(body)
       if (parsed.success) throw new ArcadeApiError(parsed.data)

@@ -1,4 +1,20 @@
-import { compileGame, type StudioRelease } from '@common-arcade/studio'
+import {
+  createBrowserPolicy,
+  livePolicyObservation,
+  parseStrategyUpdate,
+  STRATEGY_LOOP,
+  emptyPerformanceWindow,
+  recordStrategyDecision,
+  recordStrategyFeedback,
+  recordStrategySubmission,
+  summarizeStrategyPerformance,
+  type ExecutableStrategy,
+  type StrategyContext,
+  type StrategyHistoryEntry,
+  type StrategyPerformanceWindow,
+} from '@common-arcade/studio'
+import { assessLiveReadiness, type StudioRelease } from '@common-arcade/studio'
+import { compileGame } from '@common-arcade/studio/runtime'
 import {
   LocalRealtimeTicketAuthority,
   type RealtimeTicketClaims,
@@ -25,10 +41,14 @@ export type LocalMatchRuntime = AuthoritativeMatch<any, any>
 interface MutableSeat {
   readonly id: string
   readonly role: string
+  readonly team?: string
   status: 'open' | 'claimed' | 'connected' | 'disconnected'
   actorId?: string
   controllerId?: string
   controllerKind?: 'human' | 'agent'
+  controlGeneration?: number
+  released?: boolean
+  heldReleaseAction?: JsonValue
 }
 
 export interface MatchLobbyRules {
@@ -65,6 +85,8 @@ export interface PersistedMatch {
   lobby?: MatchLobbyRules
   series?: MatchSeriesState
   completedRounds?: Replay[]
+  /** Running time only; lobby, pauses, and inter-round breaks do not spend it. */
+  activeDurationMs?: number
 }
 
 interface MatchRecord {
@@ -80,6 +102,9 @@ interface MatchRecord {
   readonly lobby: MatchLobbyRules
   readonly series: MatchSeriesState
   readonly completedRounds: Replay[]
+  lastActiveAt: number
+  activeDurationMs: number
+  activeSince?: number
 }
 
 interface SessionRecord {
@@ -111,6 +136,18 @@ export interface ClaimSeatRequest {
   readonly actorId: string
   readonly controllerId: string
   readonly controllerKind?: 'human' | 'agent'
+}
+
+export interface SeatControlRequest {
+  readonly matchId: string
+  readonly seatId: string
+  readonly actorId: string
+  readonly expectedControllerId: string
+}
+
+export interface ChangeSeatControllerRequest extends SeatControlRequest {
+  readonly controllerId: string
+  readonly controllerKind: 'human' | 'agent'
 }
 
 export interface JoinMatchRequest {
@@ -230,11 +267,65 @@ function seriesState(request: CreateMatchRequest): MatchSeriesState {
   }
 }
 
+type ManagedAgentPolicy = {
+  sessionId: string
+  actorId: string
+  controllerId: string
+  strategy: string
+  executableStrategy: ExecutableStrategy
+  strategyEpoch: number
+  sequence: number
+  nextDecision: number
+  lastStateSequence?: number
+  held?: {
+    id: string
+    payload: JsonValue
+    mode: string
+    refreshMs: number
+    releaseActionId?: string
+  }
+  lastApply?: number
+  prior?: { state: unknown; actionId: string; at: number }
+  policyMemory?: Parameters<
+    ReturnType<typeof createBrowserPolicy>['choose']
+  >[1]['policyMemory']
+  lastReason: string
+  appliedAt: number
+  /** The strategy only executes while its agent keeps reviewing it. */
+  engagedUntil: number
+  /** State a discrete-game plan was made for; the seat waits for a fresh one. */
+  plannedStateSequence?: number
+  turnSeen?: { stateSequence: number; at: number }
+  performance: StrategyPerformanceWindow
+  epochStats: { decisions: number; reward: number; startedAt: number }
+  history: StrategyHistoryEntry[]
+}
+
+type StrategyRequest = {
+  requestId: string
+  startedAt: number
+  stateSequence: number
+}
+
+function discreteMode(record: MatchRecord): boolean {
+  return ['turn-based', 'simultaneous'].includes(record.manifest.spec.mode)
+}
+
 export class LocalArcadePlatform {
+  private readonly strategyRequests = new Map<string, StrategyRequest>()
+  /** Review requests waiting for a discrete seat's next decision point. */
+  private readonly strategyWaiters = new Map<string, number>()
+  private readonly agentPolicies = new Map<string, ManagedAgentPolicy>()
+  private readonly agentTimers = new Map<
+    string,
+    ReturnType<typeof setInterval>
+  >()
+  private readonly playerPolicy = createBrowserPolicy()
   private readonly operations = new Map<string, Promise<unknown>>()
   private readonly matches = new Map<string, MatchRecord>()
   private readonly idempotency = new Map<string, string>()
   private readonly sessions = new Map<string, SessionRecord>()
+  private maintenance?: ReturnType<typeof setInterval>
   private readonly clocks = new Map<string, ReturnType<typeof setInterval>>()
   private readonly listeners = new Map<
     string,
@@ -278,55 +369,70 @@ export class LocalArcadePlatform {
       options.persistMatch,
     )
     for (const saved of options.savedMatches ?? []) {
-      const release = await options.loadRelease?.(saved.replay.releaseId)
-      const game = release
-        ? await compileGame(release.document, release.id, release.digest)
-        : ticTacToeGame
-      const runtime = await AuthoritativeMatch.recover(
-        game,
-        saved.replay,
-        saved.status,
-        saved.ownershipEpoch + 1,
-        now,
-      )
-      const record: MatchRecord = {
-        runtime,
-        version: saved.version,
-        idempotencyKey: saved.idempotencyKey,
-        manifest: saved.manifest,
-        seats: saved.seats.map((s) => ({
-          ...s,
-          status: s.status === 'open' ? 'open' : 'disconnected',
-        })),
-        createdAt: saved.createdAt,
-        updatedAt: saved.updatedAt,
-        ownerId: saved.ownerId,
-        visibility: saved.visibility ?? 'unlisted',
-        lobby:
-          saved.lobby ??
-          lobbyRules({
-            releaseId: saved.replay.releaseId,
-            idempotencyKey: saved.idempotencyKey,
-          }),
-        series: saved.series ?? {
-          ...seriesState({
-            releaseId: saved.replay.releaseId,
-            idempotencyKey: saved.idempotencyKey,
-          }),
-          status: saved.status === 'completed' ? 'complete' : 'active',
-        },
-        completedRounds: saved.completedRounds ?? [],
+      try {
+        const release = await options.loadRelease?.(saved.replay.releaseId)
+        if (!release && saved.replay.releaseId !== ticTacToeGame.releaseId)
+          throw new Error(
+            'The saved release is unavailable; refusing to substitute another game.',
+          )
+        const game = release
+          ? await compileGame(release.document, release.id, release.digest)
+          : ticTacToeGame
+        const runtime = await AuthoritativeMatch.restoreCheckpoint(
+          game,
+          saved.replay,
+          saved.status,
+          saved.ownershipEpoch + 1,
+          now,
+        )
+        const record: MatchRecord = {
+          runtime,
+          version: saved.version,
+          idempotencyKey: saved.idempotencyKey,
+          manifest: saved.manifest,
+          seats: saved.seats.map((s) => ({
+            ...s,
+            status: s.status === 'open' ? 'open' : 'disconnected',
+          })),
+          createdAt: saved.createdAt,
+          updatedAt: saved.updatedAt,
+          ownerId: saved.ownerId,
+          visibility: saved.visibility ?? 'unlisted',
+          lobby:
+            saved.lobby ??
+            lobbyRules({
+              releaseId: saved.replay.releaseId,
+              idempotencyKey: saved.idempotencyKey,
+            }),
+          series: saved.series ?? {
+            ...seriesState({
+              releaseId: saved.replay.releaseId,
+              idempotencyKey: saved.idempotencyKey,
+            }),
+            status: saved.status === 'completed' ? 'complete' : 'active',
+          },
+          completedRounds: saved.completedRounds ?? [],
+          lastActiveAt: now().getTime(),
+          activeDurationMs: saved.activeDurationMs ?? 0,
+          activeSince: saved.status === 'running' ? now().getTime() : undefined,
+        }
+        await platform.persist(record)
+        platform.matches.set(saved.replay.matchId, record)
+        platform.idempotency.set(
+          JSON.stringify([saved.ownerId ?? null, saved.idempotencyKey]),
+          saved.replay.matchId,
+        )
+        if (runtime.getStatus() === 'running') platform.startClock(record)
+      } catch (error) {
+        console.error('Match recovery failed', saved.replay.matchId, error)
       }
-      await platform.persist(record)
-      platform.matches.set(saved.replay.matchId, record)
-      platform.idempotency.set(saved.idempotencyKey, saved.replay.matchId)
-      if (runtime.getStatus() === 'running') platform.startClock(record)
     }
+    platform.startMaintenance()
     return platform
   }
 
   async listGames(): Promise<readonly GameManifest[]> {
-    return [await getTicTacToeManifest()]
+    return []
   }
 
   async getGame(gameId: string): Promise<GameManifest> {
@@ -369,6 +475,13 @@ export class LocalArcadePlatform {
   }
 
   async createMatch(request: CreateMatchRequest): Promise<MatchDescriptor> {
+    return this.exclusive('create-match', () =>
+      this.createMatchInternal(request),
+    )
+  }
+  private async createMatchInternal(
+    request: CreateMatchRequest,
+  ): Promise<MatchDescriptor> {
     if (
       request.idempotencyKey.length < 8 ||
       request.idempotencyKey.length > 200
@@ -379,10 +492,38 @@ export class LocalArcadePlatform {
         'An idempotency key between 8 and 200 characters is required',
       )
     }
-    const existingId = this.idempotency.get(request.idempotencyKey)
+    const requestKey = JSON.stringify([
+      request.ownerId ?? null,
+      request.idempotencyKey,
+    ])
+    const existingId = this.idempotency.get(requestKey)
     if (existingId !== undefined) return this.describe(this.record(existingId))
 
+    const active = [...this.matches.values()].filter((record) =>
+      ['lobby', 'ready', 'running', 'paused'].includes(
+        record.runtime.getStatus(),
+      ),
+    )
+    if (
+      active.length >= 24 ||
+      active.filter((record) => record.ownerId === request.ownerId).length >=
+        4 ||
+      active.filter(
+        (record) => record.runtime.game.releaseId === request.releaseId,
+      ).length >= 12
+    )
+      throw new LocalPlatformError(
+        'CONFLICT',
+        429,
+        'Active match capacity reached. End an existing match before creating another.',
+      )
     const custom = await this.loadRelease?.(request.releaseId)
+    if (custom && !assessLiveReadiness(custom.document).liveReady)
+      throw new LocalPlatformError(
+        'INVALID_REQUEST',
+        422,
+        'This release has no authoritative runtime. Open it in Studio and publish a live-ready release.',
+      )
     const manifest = custom?.manifest ?? (await getTicTacToeManifest())
     if (!custom && request.releaseId !== ticTacToeGame.releaseId) {
       throw new LocalPlatformError(
@@ -394,7 +535,7 @@ export class LocalArcadePlatform {
     const matchId = `mat_${Buffer.from(
       await crypto.subtle.digest(
         'SHA-256',
-        new TextEncoder().encode(request.idempotencyKey),
+        new TextEncoder().encode(requestKey),
       ),
     )
       .toString('hex')
@@ -409,6 +550,7 @@ export class LocalArcadePlatform {
     const seats: MutableSeat[] = declaredRoles.map((seat, index) => ({
       id: `sea_${suffix}_${index + 1}`,
       role: seat.role,
+      ...(seat.team === undefined ? {} : { team: seat.team }),
       status: 'open',
     }))
     const game = custom
@@ -417,9 +559,16 @@ export class LocalArcadePlatform {
     const runtime = await AuthoritativeMatch.create({
       matchId,
       game,
-      seed: request.seed ?? opaqueId('seed'),
+      // A host can also be a player. Published creator games may have hidden
+      // cards, so callers cannot choose a predictable live deal. Seeded tests
+      // remain available through the separate Studio runtime-test endpoint.
+      seed: custom ? opaqueId('seed') : (request.seed ?? opaqueId('seed')),
       configuration: request.configuration ?? {},
-      roster: seats.map((seat) => ({ seatId: seat.id, role: seat.role })),
+      roster: seats.map((seat) => ({
+        seatId: seat.id,
+        role: seat.role,
+        ...(seat.team === undefined ? {} : { team: seat.team }),
+      })),
       now: this.now,
     })
     const timestamp = this.now().toISOString()
@@ -433,13 +582,21 @@ export class LocalArcadePlatform {
       seats,
       ownerId: request.ownerId,
       visibility: request.visibility ?? 'unlisted',
-      lobby: lobbyRules(request),
+      lobby: {
+        ...lobbyRules(request),
+        ...(manifest.spec.seats.spectators
+          ? {}
+          : { spectating: 'disabled' as const }),
+      },
       series: seriesState(request),
       completedRounds: [],
+      lastActiveAt: this.now().getTime(),
+      activeDurationMs: 0,
     }
     await this.persist(record)
     this.matches.set(matchId, record)
-    this.idempotency.set(request.idempotencyKey, matchId)
+    this.startMaintenance()
+    this.idempotency.set(requestKey, matchId)
     return this.describe(record)
   }
 
@@ -449,7 +606,7 @@ export class LocalArcadePlatform {
     return this.describe(record)
   }
 
-  async listPublicMatches(): Promise<
+  async listPublicMatches(actorId?: string): Promise<
     readonly (MatchDescriptor & {
       gameId: string
       gameTitle: string
@@ -462,7 +619,10 @@ export class LocalArcadePlatform {
       .reverse()
       .filter(
         (record) =>
-          record.visibility === 'public' &&
+          (actorId === undefined
+            ? record.visibility === 'public'
+            : record.ownerId === actorId ||
+              record.seats.some((seat) => seat.actorId === actorId)) &&
           record.series.status !== 'complete' &&
           !['canceled', 'expired', 'failed', 'invalidated'].includes(
             record.runtime.getStatus(),
@@ -539,8 +699,10 @@ export class LocalArcadePlatform {
     this.assertSpectateAccess(record, actorId)
     return {
       match: await this.describe(record),
-      publicState: record.runtime.publicState(),
-      events: record.runtime.eventLog(afterEventSequence),
+      publicState: record.runtime.spectatorState(),
+      events: record.runtime
+        .eventLog(afterEventSequence)
+        .filter((event) => event.visibility === 'public'),
     }
   }
 
@@ -573,11 +735,17 @@ export class LocalArcadePlatform {
       seat.controllerId === request.controllerId
     )
       return this.describe(record)
-    if (record.runtime.getStatus() !== 'lobby')
+    if (
+      record.runtime.getStatus() !== 'lobby' &&
+      !(
+        (record.manifest.spec.seats.lateJoin || seat.released) &&
+        record.runtime.getStatus() === 'running'
+      )
+    )
       throw new LocalPlatformError(
         'CONFLICT',
         409,
-        'Seats can only be claimed while the match is in its lobby.',
+        'This match does not allow joining after the lobby.',
       )
     if (
       seat.status !== 'open' &&
@@ -594,11 +762,16 @@ export class LocalArcadePlatform {
     seat.controllerId = request.controllerId
     seat.controllerKind = request.controllerKind ?? 'human'
     seat.status = 'claimed'
+    seat.released = false
     if (
-      record.seats.every((candidate) => candidate.status !== 'open') &&
+      (record.manifest.spec.seats.lateJoin
+        ? record.seats.filter((candidate) => candidate.status !== 'open')
+            .length >= record.manifest.spec.seats.min
+        : record.seats.every((candidate) => candidate.status !== 'open')) &&
       record.runtime.getStatus() === 'lobby'
     ) {
       record.runtime.start()
+      record.activeSince = this.now().getTime()
       this.startClock(record)
     }
     record.updatedAt = this.now().toISOString()
@@ -606,6 +779,105 @@ export class LocalArcadePlatform {
     const descriptor = await this.describe(record)
     await this.notify(request.matchId)
     return descriptor
+  }
+
+  async releaseSeat(request: SeatControlRequest): Promise<MatchDescriptor> {
+    return this.exclusive(request.matchId, async () => {
+      const record = this.record(request.matchId)
+      const seat = this.ownedSeat(record, request)
+      await this.stopSeatInput(record, seat)
+      this.revokeSeatSessions(record, seat)
+      seat.status = 'open'
+      seat.released = true
+      delete seat.actorId
+      delete seat.controllerId
+      delete seat.controllerKind
+      record.updatedAt = this.now().toISOString()
+      await this.persist(record)
+      await this.notify(request.matchId)
+      return this.describe(record)
+    })
+  }
+
+  async changeSeatController(
+    request: ChangeSeatControllerRequest,
+  ): Promise<MatchDescriptor> {
+    return this.exclusive(request.matchId, async () => {
+      const record = this.record(request.matchId)
+      const seat = this.ownedSeat(record, request)
+      this.assertJoinAccess(record, request.actorId, request.controllerKind)
+      if (!['lobby', 'running'].includes(record.runtime.getStatus()))
+        throw new LocalPlatformError('CONFLICT', 409, 'This round has ended.')
+      await this.stopSeatInput(record, seat)
+      this.revokeSeatSessions(record, seat)
+      seat.controllerId = request.controllerId
+      seat.controllerKind = request.controllerKind
+      seat.status = 'claimed'
+      record.updatedAt = this.now().toISOString()
+      await this.persist(record)
+      await this.notify(request.matchId)
+      return this.describe(record)
+    })
+  }
+
+  private ownedSeat(
+    record: MatchRecord,
+    request: SeatControlRequest,
+  ): MutableSeat {
+    const seat = record.seats.find(
+      (candidate) => candidate.id === request.seatId,
+    )
+    if (!seat) throw new LocalPlatformError('NOT_FOUND', 404, 'Seat not found.')
+    if (seat.actorId !== request.actorId)
+      throw new LocalPlatformError(
+        'CONTROL_REVOKED',
+        403,
+        'Only the seat owner can release it or change its controller.',
+      )
+    if (seat.controllerId !== request.expectedControllerId)
+      throw new LocalPlatformError(
+        'CONFLICT',
+        409,
+        'The seat controller changed. Refresh before trying again.',
+      )
+    return seat
+  }
+
+  private revokeSeatSessions(record: MatchRecord, seat: MutableSeat): void {
+    this.agentPolicies.delete(`${record.runtime.matchId}/${seat.id}`)
+    this.strategyRequests.delete(`${record.runtime.matchId}/${seat.id}`)
+    seat.controlGeneration = (seat.controlGeneration ?? 0) + 1
+    for (const [id, session] of this.sessions)
+      if (
+        session.matchId === record.runtime.matchId &&
+        session.seatId === seat.id
+      )
+        this.sessions.delete(id)
+  }
+
+  private async stopSeatInput(
+    record: MatchRecord,
+    seat: MutableSeat,
+  ): Promise<void> {
+    if (
+      seat.heldReleaseAction !== undefined &&
+      record.runtime.getStatus() === 'running'
+    ) {
+      const observation = record.runtime.observation(seat.id)
+      await record.runtime.submitAction(
+        {
+          actionId: opaqueId('act'),
+          matchId: record.runtime.matchId,
+          seatId: seat.id,
+          controlLease: opaqueId('lease'),
+          clientSequence: 1,
+          basedOnStateSequence: observation.stateSequence,
+          payload: seat.heldReleaseAction,
+        },
+        record.runtime.getOwnershipEpoch(),
+      )
+    }
+    delete seat.heldReleaseAction
   }
 
   async joinMatch(request: JoinMatchRequest): Promise<JoinedMatch> {
@@ -680,6 +952,13 @@ export class LocalArcadePlatform {
         ? {}
         : { controllerId: request.controllerId }),
       scopes,
+      ...(request.mode === 'control'
+        ? {
+            controlGeneration:
+              record.seats.find((seat) => seat.id === request.seatId)
+                ?.controlGeneration ?? 0,
+          }
+        : {}),
       ttlSeconds: 30,
     })
     return { sessionId, ticket, expiresInSeconds: 30 }
@@ -733,30 +1012,49 @@ export class LocalArcadePlatform {
     const session = this.sessions.get(sessionId)
     if (session === undefined) return
     this.sessions.delete(sessionId)
+    const record = this.record(session.matchId)
     if (session.seatId !== undefined) {
-      const record = this.record(session.matchId)
       const seat = record.seats.find(
         (candidate) => candidate.id === session.seatId,
       )
-      if (seat !== undefined) seat.status = 'disconnected'
-      record.updatedAt = this.now().toISOString()
-      void this.notify(session.matchId)
+      const other = [...this.sessions.values()].some(
+        (candidate) =>
+          candidate.matchId === session.matchId &&
+          candidate.seatId === session.seatId,
+      )
+      if (seat !== undefined && !other) {
+        seat.status = 'disconnected'
+        if (record.manifest.spec.seats.lateJoin) {
+          seat.status = 'open'
+          delete seat.actorId
+          delete seat.controllerId
+          delete seat.controllerKind
+        }
+      }
     }
+    record.updatedAt = this.now().toISOString()
+    void this.notify(session.matchId)
   }
 
   suspendSession(sessionId: string): void {
     const session = this.sessions.get(sessionId)
     if (session === undefined || !session.connected) return
     session.connected = false
+    const record = this.record(session.matchId)
     if (session.seatId !== undefined) {
-      const record = this.record(session.matchId)
       const seat = record.seats.find(
         (candidate) => candidate.id === session.seatId,
       )
-      if (seat !== undefined) seat.status = 'disconnected'
-      record.updatedAt = this.now().toISOString()
-      void this.notify(session.matchId)
+      const connected = [...this.sessions.values()].some(
+        (candidate) =>
+          candidate.matchId === session.matchId &&
+          candidate.seatId === session.seatId &&
+          candidate.connected,
+      )
+      if (seat !== undefined && !connected) seat.status = 'disconnected'
     }
+    record.updatedAt = this.now().toISOString()
+    void this.notify(session.matchId)
   }
 
   resumeSession(sessionId: string, expectedMatchId: string): ConnectedSession {
@@ -801,6 +1099,604 @@ export class LocalArcadePlatform {
     return this.record(session.matchId).runtime.observation(session.seatId)
   }
 
+  private ownedAgent(
+    matchId: string,
+    seatId: string,
+    actorId: string,
+    agentId?: string,
+  ) {
+    const record = this.record(matchId)
+    const seat = record.seats.find((s) => s.id === seatId)
+    if (
+      !seat ||
+      seat.actorId !== actorId ||
+      seat.controllerKind !== 'agent' ||
+      !seat.controllerId
+    )
+      throw new LocalPlatformError(
+        'CONTROL_REVOKED',
+        403,
+        'Only the owner of this agent seat can update its strategy.',
+      )
+    if (
+      agentId &&
+      seat.controllerId !== agentId &&
+      seat.controllerId !== `agent:${agentId}` &&
+      seat.controllerId !== `commons-agent-${agentId}`
+    )
+      throw new LocalPlatformError(
+        'CONTROL_REVOKED',
+        403,
+        'The selected agent does not control this seat.',
+      )
+    if (!['running', 'lobby'].includes(record.runtime.getStatus()))
+      throw new LocalPlatformError(
+        'MATCH_NOT_RUNNING',
+        409,
+        'This match is no longer active.',
+      )
+    return { record, seat }
+  }
+
+  private decisionPointReady(record: MatchRecord, seatId: string): boolean {
+    const observation = record.runtime.observation(seatId)
+    const agent = this.agentPolicies.get(`${record.runtime.matchId}/${seatId}`)
+    return (
+      observation.legalActions.length > 0 &&
+      agent?.plannedStateSequence !== observation.stateSequence
+    )
+  }
+
+  /**
+   * Opens a strategy review. For turn-based and simultaneous games it can first
+   * wait (bounded) for the seat's next decision point, and the seat holds its
+   * move while that review is in flight so each move reflects a fresh plan.
+   */
+  async prepareStrategyUpdate(
+    matchId: string,
+    seatId: string,
+    actorId: string,
+    options: { agentId?: string; waitForDecisionPoint?: boolean } = {},
+  ): Promise<StrategyContext> {
+    const key = `${matchId}/${seatId}`
+    const { record } = this.ownedAgent(
+      matchId,
+      seatId,
+      actorId,
+      options.agentId,
+    )
+    if (options.waitForDecisionPoint && discreteMode(record)) {
+      this.strategyWaiters.set(key, (this.strategyWaiters.get(key) ?? 0) + 1)
+      try {
+        const deadline =
+          this.now().getTime() + STRATEGY_LOOP.decisionPointWaitMs
+        while (this.now().getTime() < deadline) {
+          const { record: current } = this.ownedAgent(
+            matchId,
+            seatId,
+            actorId,
+            options.agentId,
+          )
+          if (
+            current.runtime.getStatus() === 'running' &&
+            this.decisionPointReady(current, seatId)
+          )
+            break
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      } finally {
+        const waiting = (this.strategyWaiters.get(key) ?? 1) - 1
+        if (waiting > 0) this.strategyWaiters.set(key, waiting)
+        else this.strategyWaiters.delete(key)
+      }
+    }
+    // Synchronous from here: the seat cannot act between the wait and the request.
+    return this.beginStrategyUpdate(matchId, seatId, actorId, options.agentId)
+  }
+
+  beginStrategyUpdate(
+    matchId: string,
+    seatId: string,
+    actorId: string,
+    agentId?: string,
+  ): StrategyContext {
+    const { record, seat } = this.ownedAgent(matchId, seatId, actorId, agentId)
+    const key = `${matchId}/${seatId}`
+    const now = this.now().getTime()
+    const observation = record.runtime.observation(seatId)
+    const requestId = opaqueId('strategy')
+    this.strategyRequests.set(key, {
+      requestId,
+      startedAt: now,
+      stateSequence: observation.stateSequence,
+    })
+    const agent = this.agentPolicies.get(key)
+    const engaged = Boolean(agent && now <= agent.engagedUntil)
+    // Planning keeps the current strategy running, but a controller that only
+    // opens reviews and never finishes one still disengages.
+    if (agent)
+      agent.engagedUntil = Math.max(
+        agent.engagedUntil,
+        Math.min(
+          now + STRATEGY_LOOP.leaseMs,
+          agent.appliedAt + 2 * STRATEGY_LOOP.leaseMs,
+        ),
+      )
+    const maxDecisionsPerSecond = Math.max(
+      1,
+      Math.min(20, record.manifest.spec.policy.maxDecisionsPerSecond),
+    )
+    return {
+      requestId,
+      controllerId: seat.controllerId!,
+      matchId,
+      seatId,
+      mode: record.manifest.spec.mode,
+      status: record.runtime.getStatus(),
+      strategy: agent?.strategy ?? '',
+      strategyEpoch: agent?.strategyEpoch ?? 0,
+      ...(agent
+        ? {
+            executableStrategy: agent.executableStrategy,
+            lastReason: agent.lastReason,
+          }
+        : {}),
+      engaged,
+      leaseExpiresAt: agent ? new Date(agent.engagedUntil).toISOString() : null,
+      decisionPoint: {
+        ready:
+          observation.legalActions.length > 0 &&
+          agent?.plannedStateSequence !== observation.stateSequence,
+        stateSequence: observation.stateSequence,
+        ...(observation.turn === undefined ? {} : { turn: observation.turn }),
+        ...(observation.deadlineAt === undefined
+          ? {}
+          : { deadlineAt: observation.deadlineAt }),
+      },
+      observation: livePolicyObservation(observation).observation,
+      performance: summarizeStrategyPerformance(
+        agent?.performance ?? emptyPerformanceWindow(now),
+        now,
+        agent?.executableStrategy.rules.length ?? 0,
+        observation.feedback,
+      ),
+      history: agent?.history ?? [],
+      cadence: {
+        refreshMs: STRATEGY_LOOP.refreshMs,
+        leaseMs: STRATEGY_LOOP.leaseMs,
+        turnPlanningMs: STRATEGY_LOOP.turnPlanningMs,
+        maxDecisionsPerSecond,
+      },
+      series: {
+        round: record.series.currentRound,
+        maximumRounds: record.series.maximumRounds,
+        scores: { ...record.series.scores },
+      },
+    }
+  }
+
+  /** Releases a turn hold early when a review failed; the current strategy stays. */
+  cancelStrategyUpdate(matchId: string, seatId: string, requestId: string) {
+    const key = `${matchId}/${seatId}`
+    if (this.strategyRequests.get(key)?.requestId === requestId)
+      this.strategyRequests.delete(key)
+  }
+
+  async applyStrategyUpdate(
+    matchId: string,
+    seatId: string,
+    actorId: string,
+    requestId: string,
+    controllerId: string,
+    proposal: unknown,
+  ) {
+    const update = parseStrategyUpdate(proposal)
+    return this.exclusive(matchId, async () => {
+      const key = `${matchId}/${seatId}`
+      const current = () => {
+        const { record, seat } = this.ownedAgent(matchId, seatId, actorId)
+        const request = this.strategyRequests.get(key)
+        if (
+          request?.requestId !== requestId ||
+          seat.controllerId !== controllerId
+        )
+          throw new LocalPlatformError(
+            'CONFLICT',
+            409,
+            'This strategy update was superseded.',
+          )
+        return { record, seat, request }
+      }
+      const { record, seat, request } = current()
+      const previous = this.agentPolicies.get(key)
+      const now = this.now().getTime()
+      const maxDecisionsPerSecond = Math.max(
+        1,
+        Math.min(20, record.manifest.spec.policy.maxDecisionsPerSecond),
+      )
+      let next: ManagedAgentPolicy
+      if (update.decision === 'keep') {
+        if (!previous)
+          throw new LocalPlatformError(
+            'CONFLICT',
+            409,
+            'This seat has no strategy to keep. Send a replacement strategy.',
+          )
+        next = previous
+        next.lastReason = update.reason
+      } else {
+        const reusable =
+          previous !== undefined &&
+          previous.controllerId === controllerId &&
+          this.sessions.has(previous.sessionId)
+        let sessionId = previous?.sessionId
+        if (!reusable) {
+          // A fresh control lease fences every old runner and queued submission.
+          const ticket = await this.createSession({
+            matchId,
+            seatId,
+            actorId,
+            controllerId,
+            mode: 'control',
+          })
+          const session = await this.connectWithTicket(ticket.ticket, matchId)
+          try {
+            current()
+          } catch (error) {
+            this.sessions.delete(session.sessionId)
+            throw error
+          }
+          if (previous?.held?.releaseActionId)
+            await this.releaseAgentInput(record, seat.id, previous)
+          else await this.stopSeatInput(record, seat)
+          try {
+            current()
+          } catch (error) {
+            this.sessions.delete(session.sessionId)
+            throw error
+          }
+          if (previous) this.sessions.delete(previous.sessionId)
+          sessionId = session.sessionId
+        }
+        const history = previous
+          ? [
+              ...previous.history,
+              {
+                strategyEpoch: previous.strategyEpoch,
+                strategy: previous.strategy.slice(0, 300),
+                reason: previous.lastReason.slice(0, 200),
+                decisions: previous.epochStats.decisions,
+                reward: Math.round(previous.epochStats.reward * 100) / 100,
+                activeMs: now - previous.epochStats.startedAt,
+              },
+            ].slice(-4)
+          : []
+        next = {
+          // Held input, feedback attribution and measured action rewards carry
+          // across a periodic replacement on the same lease; the next decision
+          // releases held input if the new strategy chooses differently.
+          ...(reusable ? previous : {}),
+          sessionId: sessionId!,
+          actorId,
+          controllerId,
+          strategy: update.strategy,
+          executableStrategy: update.executableStrategy,
+          strategyEpoch: (previous?.strategyEpoch ?? 0) + 1,
+          sequence: reusable ? previous.sequence : 0,
+          nextDecision: 0,
+          lastStateSequence: undefined,
+          policyMemory: reusable
+            ? (previous.policyMemory ?? { actions: {} })
+            : { actions: {} },
+          lastReason: update.reason,
+          appliedAt: now,
+          engagedUntil: now,
+          performance: emptyPerformanceWindow(now),
+          epochStats: { decisions: 0, reward: 0, startedAt: now },
+          history,
+        }
+        this.agentPolicies.set(key, next)
+      }
+      next.appliedAt = now
+      next.nextDecision = 0
+      next.engagedUntil = now + STRATEGY_LOOP.leaseMs
+      next.plannedStateSequence = request.stateSequence
+      next.performance = emptyPerformanceWindow(now)
+      this.strategyRequests.delete(key)
+      this.startAgentPolicies(matchId)
+      // Do not wait for the old decision cadence or for the HTTP response.
+      await this.runAgentPolicies(matchId)
+      return {
+        seatId,
+        decision: update.decision,
+        status: update.decision === 'keep' ? 'kept' : 'applied',
+        strategy: next.strategy,
+        strategyEpoch: next.strategyEpoch,
+        reason: update.reason,
+        executableStrategy: next.executableStrategy,
+        requestId,
+        stateSequence: record.runtime.observation(seatId).stateSequence,
+        leaseExpiresAt: new Date(next.engagedUntil).toISOString(),
+        nextReviewInMs: discreteMode(record) ? 0 : STRATEGY_LOOP.refreshMs,
+        maxDecisionsPerSecond,
+      }
+    })
+  }
+
+  private startAgentPolicies(matchId: string): void {
+    const record = this.record(matchId)
+    if (
+      !record.seats.some((seat) =>
+        this.agentPolicies.has(`${matchId}/${seat.id}`),
+      )
+    )
+      return
+    if (!this.agentTimers.has(matchId)) {
+      let pending = false
+      const timer = setInterval(() => {
+        if (pending) return
+        pending = true
+        void this.exclusive(matchId, () => this.runAgentPolicies(matchId))
+          .catch(() => {
+            // A failure stops agent control, never the simulation clock.
+            const active = this.agentTimers.get(matchId)
+            if (active) clearInterval(active)
+            this.agentTimers.delete(matchId)
+          })
+          .finally(() => {
+            pending = false
+          })
+      }, 16)
+      timer.unref()
+      this.agentTimers.set(matchId, timer)
+    }
+  }
+
+  private async runAgentPolicies(matchId: string) {
+    const record = this.record(matchId)
+    if (
+      ['completed', 'canceled', 'expired', 'failed', 'invalidated'].includes(
+        record.runtime.getStatus(),
+      )
+    ) {
+      const timer = this.agentTimers.get(matchId)
+      if (timer) clearInterval(timer)
+      this.agentTimers.delete(matchId)
+      return
+    }
+    if (record.runtime.getStatus() !== 'running') return
+    const now = this.now().getTime()
+    for (const seat of record.seats) {
+      const agent = this.agentPolicies.get(`${matchId}/${seat.id}`)
+      if (!agent) continue
+      if (
+        seat.actorId !== agent.actorId ||
+        seat.controllerId !== agent.controllerId ||
+        seat.controllerKind !== 'agent'
+      ) {
+        this.agentPolicies.delete(`${matchId}/${seat.id}`)
+        continue
+      }
+      // No autoplay: a strategy only executes while its agent keeps reviewing it.
+      if (now > agent.engagedUntil) {
+        if (agent.held) await this.releaseAgentInput(record, seat.id, agent)
+        continue
+      }
+      // A held intent needs no new projection until its next decision or pulse.
+      // Sandboxed observations are expensive; do not evaluate them every timer tick.
+      if (
+        now < agent.nextDecision &&
+        !(
+          agent.held?.mode === 'pulse' &&
+          now - (agent.lastApply ?? 0) >= agent.held.refreshMs
+        )
+      )
+        continue
+      const observation = record.runtime.observation(seat.id)
+      if (!observation.legalActions.length) {
+        agent.held = undefined
+        continue
+      }
+      if (now < agent.nextDecision) {
+        if (
+          agent.held?.mode === 'pulse' &&
+          now - (agent.lastApply ?? 0) >= agent.held.refreshMs
+        ) {
+          const input = livePolicyObservation(observation)
+          const payload = input.payloads.get(agent.held.id)
+          if (payload !== undefined)
+            await this.submitPolicyAction(record, seat.id, agent, payload)
+          else agent.held = undefined
+        }
+        continue
+      }
+      if (
+        !record.runtime.game.advanceTick &&
+        observation.stateSequence === agent.lastStateSequence
+      )
+        continue
+      if (
+        discreteMode(record) &&
+        agent.plannedStateSequence !== observation.stateSequence
+      ) {
+        if (agent.turnSeen?.stateSequence !== observation.stateSequence)
+          agent.turnSeen = { stateSequence: observation.stateSequence, at: now }
+        const key = `${matchId}/${seat.id}`
+        const planning =
+          this.strategyRequests.has(key) ||
+          (this.strategyWaiters.get(key) ?? 0) > 0
+        const turnTimeoutMs = record.manifest.spec.clock.turnTimeoutMs
+        const deadline = observation.deadlineAt
+          ? Date.parse(observation.deadlineAt) - 2_000
+          : turnTimeoutMs
+            ? agent.turnSeen.at + turnTimeoutMs - 2_000
+            : Number.POSITIVE_INFINITY
+        // Give the agent a bounded window to plan this move before the
+        // standing strategy plays it, so turn clocks are never forfeited.
+        if (
+          planning &&
+          now <
+            Math.min(agent.turnSeen.at + STRATEGY_LOOP.turnPlanningMs, deadline)
+        ) {
+          agent.nextDecision = now + 100
+          continue
+        }
+      }
+      const input = livePolicyObservation(observation)
+      const state = input.observation.state
+      const feedback = agent.prior
+        ? this.playerPolicy.feedback(
+            agent.prior.state,
+            // Prefer the game's own per-seat feedback over inferred deltas.
+            observation.feedback !== undefined &&
+              state &&
+              typeof state === 'object' &&
+              !Array.isArray(state) &&
+              !('feedback' in state)
+              ? { ...state, feedback: observation.feedback }
+              : state,
+            agent.prior.actionId,
+            now - agent.prior.at,
+          )
+        : undefined
+      recordStrategyFeedback(agent.performance, feedback)
+      if (feedback && feedback.outcome !== 'unknown')
+        agent.epochStats.reward += feedback.reward
+      agent.policyMemory = this.playerPolicy.learn(
+        { seatId: seat.id, ...agent },
+        feedback,
+      ).memory
+      const decision = this.playerPolicy.choose(
+        {
+          ...input.observation,
+          state: this.playerPolicy.enrich(input.observation.state),
+        },
+        { seatId: seat.id, ...agent },
+        agent.sequence,
+      )
+      const payload = input.payloads.get(decision.actionId)
+      if (payload === undefined) continue
+      recordStrategyDecision(
+        agent.performance,
+        decision.actionId,
+        decision.matchedRules,
+      )
+      agent.epochStats.decisions++
+      agent.nextDecision =
+        now +
+        1000 /
+          Math.max(
+            1,
+            Math.min(20, record.manifest.spec.policy.maxDecisionsPerSecond),
+          )
+      agent.lastStateSequence = observation.stateSequence
+      const raw =
+        payload && typeof payload === 'object' && !Array.isArray(payload)
+          ? payload
+          : {}
+      const control =
+        raw.control &&
+        typeof raw.control === 'object' &&
+        !Array.isArray(raw.control)
+          ? raw.control
+          : undefined
+      const changed = agent.held?.id !== decision.actionId
+      if (changed) await this.releaseAgentInput(record, seat.id, agent)
+      if (!changed && agent.held?.mode === 'hold') continue
+      const round = record.series.currentRound
+      const result = await this.submitPolicyAction(
+        record,
+        seat.id,
+        agent,
+        payload,
+      )
+      recordStrategySubmission(
+        agent.performance,
+        result.disposition,
+        result.detail,
+      )
+      // A finishing action can advance the round. Do not restore stale held
+      // inputs or learning feedback over the new round's reset.
+      if (
+        record.series.currentRound !== round ||
+        record.runtime.getStatus() !== 'running'
+      )
+        break
+      if (
+        result.disposition === 'accepted' &&
+        (control?.mode === 'hold' || control?.mode === 'pulse')
+      )
+        agent.held = {
+          id: decision.actionId,
+          payload,
+          mode: control.mode,
+          refreshMs: Math.max(
+            16,
+            Math.min(250, Number(control.refreshMs) || 50),
+          ),
+          ...(typeof control.releaseActionId === 'string'
+            ? { releaseActionId: control.releaseActionId }
+            : {}),
+        }
+      if (result.disposition === 'accepted')
+        agent.prior = {
+          state: structuredClone(input.observation.state),
+          actionId: decision.actionId,
+          at: now,
+        }
+    }
+  }
+
+  private async releaseAgentInput(
+    record: MatchRecord,
+    seatId: string,
+    agent: ManagedAgentPolicy,
+  ) {
+    const releaseId = agent.held?.releaseActionId
+    agent.held = undefined
+    if (!releaseId) return
+    const observation = record.runtime.observation(seatId)
+    const input = livePolicyObservation(observation)
+    const payload =
+      input.payloads.get(releaseId) ??
+      observation.legalActions.find(
+        (action) =>
+          action &&
+          typeof action === 'object' &&
+          !Array.isArray(action) &&
+          action.id === releaseId,
+      )
+    if (payload !== undefined)
+      await this.submitPolicyAction(record, seatId, agent, payload)
+  }
+
+  private async submitPolicyAction(
+    record: MatchRecord,
+    seatId: string,
+    agent: ManagedAgentPolicy,
+    payload: JsonValue,
+  ) {
+    const observation = record.runtime.observation(seatId)
+    const session = this.getSession(agent.sessionId)
+    agent.lastApply = this.now().getTime()
+    return this.submitActionInternal(agent.sessionId, {
+      actionId: opaqueId('act'),
+      matchId: record.runtime.matchId,
+      seatId,
+      controlLease: session.controlLease!,
+      clientSequence: ++agent.sequence,
+      basedOnStateSequence: observation.stateSequence,
+      ...(observation.turn === undefined
+        ? {}
+        : { targetTurn: observation.turn }),
+      ...(observation.tick === undefined
+        ? {}
+        : { targetTick: observation.tick + 1 }),
+      policyExecutionId: `coached-strategy-${agent.strategyEpoch}`,
+      payload,
+    })
+  }
+
   async submitAction(
     sessionId: string,
     action: ActionSubmission,
@@ -831,12 +1727,56 @@ export class LocalArcadePlatform {
       )
     }
     const record = this.record(session.matchId)
+    const managed = this.agentPolicies.get(
+      `${session.matchId}/${session.seatId}`,
+    )
+    if (managed && managed.sessionId !== sessionId)
+      throw new LocalPlatformError(
+        'CONTROL_REVOKED',
+        403,
+        'This controller was replaced by a coached strategy.',
+      )
+    const before = record.runtime.observation(session.seatId)
     const result = await record.runtime.submitAction(
       action,
       session.ownershipEpoch,
     )
     record.updatedAt = this.now().toISOString()
     if (result.disposition === 'accepted') {
+      const seat = record.seats.find(
+        (candidate) => candidate.id === session.seatId,
+      )!
+      const payload = action.payload as { id?: string } | null
+      const advertised = before.legalActions.find(
+        (candidate) =>
+          JSON.stringify(candidate) === JSON.stringify(action.payload) ||
+          (payload &&
+            typeof payload === 'object' &&
+            payload.id !== undefined &&
+            candidate &&
+            typeof candidate === 'object' &&
+            !Array.isArray(candidate) &&
+            candidate.id === payload.id),
+      )
+      const control =
+        advertised &&
+        typeof advertised === 'object' &&
+        !Array.isArray(advertised)
+          ? (advertised.control as
+              { mode?: string; releaseActionId?: string } | undefined)
+          : undefined
+      const release =
+        control?.mode === 'hold'
+          ? before.legalActions.find(
+              (candidate) =>
+                candidate &&
+                typeof candidate === 'object' &&
+                !Array.isArray(candidate) &&
+                candidate.id === control.releaseActionId,
+            )
+          : undefined
+      if (release !== undefined) seat.heldReleaseAction = release
+      else delete seat.heldReleaseAction
       if (record.runtime.getStatus() === 'completed') {
         this.finishRound(record)
         if (
@@ -938,21 +1878,35 @@ export class LocalArcadePlatform {
   }
 
   async pauseMatch(matchId: string): Promise<MatchDescriptor> {
-    const record = this.record(matchId)
-    record.runtime.pause()
-    this.stopClock(matchId)
-    record.updatedAt = this.now().toISOString()
-    await this.notify(matchId)
-    return this.describe(record)
+    return this.exclusive(matchId, async () => {
+      const record = this.record(matchId)
+      for (const seat of record.seats) {
+        const agent = this.agentPolicies.get(`${matchId}/${seat.id}`)
+        if (agent) await this.releaseAgentInput(record, seat.id, agent)
+      }
+      this.accountActiveTime(record)
+      record.activeSince = undefined
+      record.runtime.pause()
+      this.stopClock(matchId)
+      record.updatedAt = this.now().toISOString()
+      await this.persist(record)
+      await this.notify(matchId)
+      return this.describe(record)
+    })
   }
 
   async resumeMatch(matchId: string): Promise<MatchDescriptor> {
-    const record = this.record(matchId)
-    record.runtime.resume()
-    this.startClock(record)
-    record.updatedAt = this.now().toISOString()
-    await this.notify(matchId)
-    return this.describe(record)
+    return this.exclusive(matchId, async () => {
+      const record = this.record(matchId)
+      record.runtime.resume()
+      record.activeSince = this.now().getTime()
+      this.startMaintenance()
+      this.startClock(record)
+      record.updatedAt = this.now().toISOString()
+      await this.persist(record)
+      await this.notify(matchId)
+      return this.describe(record)
+    })
   }
 
   subscribe(
@@ -983,6 +1937,112 @@ export class LocalArcadePlatform {
     }
   }
 
+  async abandonMatch(
+    matchId: string,
+    actorId: string,
+  ): Promise<MatchDescriptor> {
+    return this.exclusive(matchId, async () => {
+      const record = this.record(matchId)
+      if (record.ownerId !== actorId)
+        throw new LocalPlatformError(
+          'CONTROL_REVOKED',
+          403,
+          'Only the match owner can end this match.',
+        )
+      this.accountActiveTime(record)
+      record.activeSince = undefined
+      record.runtime.end('canceled', 'Ended by the match owner.')
+      record.series.status = 'complete'
+      this.stopClock(matchId)
+      record.updatedAt = this.now().toISOString()
+      await this.persist(record)
+      await this.notify(matchId)
+      return this.describe(record)
+    })
+  }
+
+  close(): void {
+    if (this.maintenance) clearInterval(this.maintenance)
+    this.maintenance = undefined
+    for (const timer of this.agentTimers.values()) clearInterval(timer)
+    this.agentTimers.clear()
+    this.agentPolicies.clear()
+    this.strategyRequests.clear()
+    this.strategyWaiters.clear()
+    for (const matchId of this.clocks.keys()) this.stopClock(matchId)
+  }
+
+  private startMaintenance(): void {
+    if (this.maintenance) return
+    const timer = setInterval(() => {
+      if (
+        ![...this.matches.values()].some((record) =>
+          ['lobby', 'ready', 'running', 'paused'].includes(
+            record.runtime.getStatus(),
+          ),
+        )
+      ) {
+        clearInterval(timer)
+        this.maintenance = undefined
+        return
+      }
+      for (const record of this.matches.values()) {
+        if (
+          !['lobby', 'ready', 'running', 'paused'].includes(
+            record.runtime.getStatus(),
+          )
+        )
+          continue
+        void this.exclusive(record.runtime.matchId, async () => {
+          // Recheck after queued gameplay: a finishing action may already have
+          // moved this session into an inter-round break.
+          const status = record.runtime.getStatus()
+          if (!['lobby', 'ready', 'running', 'paused'].includes(status)) return
+          const now = this.now().getTime()
+          const connected = [...this.sessions.values()].some(
+            (session) =>
+              session.matchId === record.runtime.matchId &&
+              session.connected &&
+              session.mode === 'control',
+          )
+          if (connected) record.lastActiveAt = now
+          this.accountActiveTime(record)
+          const idleLimit = status === 'lobby' ? 300_000 : 60_000
+          const idleExpired = now - record.lastActiveAt >= idleLimit
+          const maxDuration =
+            (record.manifest.spec.clock.maxDurationSeconds ?? 600) *
+            1000 *
+            record.series.maximumRounds
+          if (!idleExpired && record.activeDurationMs < maxDuration) return
+          record.activeSince = undefined
+          record.runtime.end(
+            'expired',
+            idleExpired
+              ? 'No connected players.'
+              : 'Maximum active match duration reached.',
+          )
+          record.series.status = 'complete'
+          this.stopClock(record.runtime.matchId)
+          record.updatedAt = this.now().toISOString()
+          await this.persist(record)
+          await this.notify(record.runtime.matchId)
+        }).catch((error) =>
+          console.error('Match cleanup failed', record.runtime.matchId, error),
+        )
+      }
+    }, 5000)
+    this.maintenance = timer
+    timer.unref()
+  }
+
+  private accountActiveTime(record: MatchRecord): void {
+    if (record.activeSince === undefined) return
+    const now = this.now().getTime()
+    record.activeDurationMs += Math.max(0, now - record.activeSince)
+    record.activeSince =
+      record.runtime.getStatus() === 'running' ? now : undefined
+  }
+
   private startClock(record: MatchRecord): void {
     this.stopClock(record.runtime.matchId)
     const hz = record.manifest.spec.clock.simulationHz
@@ -996,13 +2056,30 @@ export class LocalArcadePlatform {
     const networkHz = Math.min(hz, record.manifest.spec.clock.networkHz ?? hz)
     const broadcastEvery = Math.max(1, Math.round(hz / networkHz))
     let ticks = 0
+    let lastTickAt = this.now().getTime()
+    let lastPersistAt = lastTickAt
+    let pending = false
     const timer = setInterval(() => {
+      if (pending) return
+      pending = true
       void this.exclusive(record.runtime.matchId, async () => {
-        if (!(await record.runtime.advanceTick(deltaMs))) {
-          this.stopClock(record.runtime.matchId)
-          return
+        // Catch up a bounded number of fixed simulation steps after slow I/O.
+        // Replays retain every original delta; observers receive one final frame.
+        const now = this.now().getTime()
+        lastTickAt = Math.max(lastTickAt, now - 1000)
+        const due = Math.min(
+          8,
+          Math.max(1, Math.floor((now - lastTickAt) / deltaMs)),
+        )
+        for (let step = 0; step < due; step++) {
+          if (!(await record.runtime.advanceTick(deltaMs))) {
+            this.stopClock(record.runtime.matchId)
+            break
+          }
+          ticks += 1
+          lastTickAt += deltaMs
+          if (record.runtime.getStatus() !== 'running') break
         }
-        ticks += 1
         record.updatedAt = this.now().toISOString()
         if (record.runtime.getStatus() === 'completed') {
           this.stopClock(record.runtime.matchId)
@@ -1013,13 +2090,31 @@ export class LocalArcadePlatform {
           )
             await this.advanceRound(record)
           await this.persist(record)
-        } else if (ticks % hz === 0) await this.persist(record)
+        } else if (now - lastPersistAt >= 1000) {
+          await this.persist(record)
+          lastPersistAt = now
+        }
         if (
           record.runtime.getStatus() === 'completed' ||
           ticks % broadcastEvery === 0
         )
           await this.notify(record.runtime.matchId)
-      }).catch(() => this.stopClock(record.runtime.matchId))
+      })
+        .catch(async (error) => {
+          console.error('Match clock failed', record.runtime.matchId, error)
+          this.stopClock(record.runtime.matchId)
+          record.runtime.end(
+            'failed',
+            'The runtime could not continue. Inspect the replay and runtime diagnostics.',
+          )
+          await this.persist(record).catch((error) =>
+            console.error('Failed to persist match failure', error),
+          )
+          await this.notify(record.runtime.matchId).catch(() => {})
+        })
+        .finally(() => {
+          pending = false
+        })
     }, deltaMs)
     timer.unref()
     this.clocks.set(record.runtime.matchId, timer)
@@ -1031,6 +2126,7 @@ export class LocalArcadePlatform {
     this.clocks.delete(matchId)
   }
   private async persist(record: MatchRecord) {
+    this.accountActiveTime(record)
     if (!this.persistMatch) return
     const saved: PersistedMatch = {
       version: record.version + 1,
@@ -1047,12 +2143,14 @@ export class LocalArcadePlatform {
       lobby: record.lobby,
       series: record.series,
       completedRounds: record.completedRounds,
+      activeDurationMs: record.activeDurationMs,
     }
     try {
       await this.persistMatch(saved, record.version || undefined)
       record.version = saved.version
     } catch (error) {
-      this.matches.delete(record.runtime.matchId)
+      this.stopClock(record.runtime.matchId)
+      if (record.runtime.getStatus() === 'running') record.runtime.pause()
       throw error
     }
   }
@@ -1125,6 +2223,7 @@ export class LocalArcadePlatform {
 
   private finishRound(record: MatchRecord): void {
     if (record.series.status !== 'active') return
+    this.accountActiveTime(record)
     const result = record.runtime.exportReplay().events.at(-1)?.payload
     if (
       typeof result === 'object' &&
@@ -1149,6 +2248,20 @@ export class LocalArcadePlatform {
     record.series.currentRound += 1
     record.series.status = 'active'
     record.series.restartVotes = []
+    for (const seat of record.seats) {
+      delete seat.heldReleaseAction
+      const agent = this.agentPolicies.get(
+        `${record.runtime.matchId}/${seat.id}`,
+      )
+      if (agent) {
+        agent.held = undefined
+        agent.prior = undefined
+        agent.nextDecision = 0
+        agent.lastStateSequence = undefined
+        agent.plannedStateSequence = undefined
+        agent.turnSeen = undefined
+      }
+    }
     const prior = record.runtime
     record.runtime = await AuthoritativeMatch.create({
       matchId: prior.matchId,
@@ -1176,8 +2289,13 @@ export class LocalArcadePlatform {
             ? 'connected'
             : 'claimed'
     }
-    if (record.seats.every((seat) => seat.status !== 'open'))
+    if (record.seats.every((seat) => seat.status !== 'open')) {
       record.runtime.start()
+      record.activeSince = this.now().getTime()
+    }
+    record.lastActiveAt = this.now().getTime()
+    this.startMaintenance()
+    this.startAgentPolicies(record.runtime.matchId)
     this.startClock(record)
   }
 
@@ -1193,6 +2311,7 @@ export class LocalArcadePlatform {
     const snapshot = await record.runtime.snapshot()
     return {
       id: record.runtime.matchId,
+      ...(record.ownerId ? { ownerId: record.ownerId } : {}),
       releaseId: record.runtime.game.releaseId,
       releaseDigest: record.manifest.metadata.digest,
       mode: record.runtime.game.mode,
@@ -1211,11 +2330,22 @@ export class LocalArcadePlatform {
           session.mode === 'spectate' &&
           session.connected,
       ).length,
-      seats: record.seats.map((seat) => ({
+      seats: record.seats.map((seat, index) => ({
         id: seat.id,
         role: seat.role,
+        label: `${record.manifest.spec.seats.roles.find((role) => role.id === seat.role)?.title ?? seat.role} · Seat ${index + 1}`,
+        joinable:
+          seat.status === 'open' &&
+          (snapshot.status === 'lobby' ||
+            (snapshot.status === 'running' &&
+              (record.manifest.spec.seats.lateJoin || seat.released === true))),
+        ...(seat.controllerId === undefined
+          ? {}
+          : { controllerId: seat.controllerId }),
+        ...(seat.team === undefined ? {} : { team: seat.team }),
         status: seat.status,
         ...(seat.actorId === undefined ? {} : { actorId: seat.actorId }),
+
         ...(seat.controllerKind === undefined
           ? {}
           : { controllerKind: seat.controllerKind }),
@@ -1235,7 +2365,8 @@ export class LocalArcadePlatform {
     if (
       seat === undefined ||
       seat.actorId !== claims.actorId ||
-      seat.controllerId !== claims.controllerId
+      seat.controllerId !== claims.controllerId ||
+      (seat.controlGeneration ?? 0) !== (claims.controlGeneration ?? 0)
     ) {
       throw new LocalPlatformError(
         'CONTROL_REVOKED',

@@ -1,26 +1,29 @@
 import { Header } from '../../components/header'
 import { PlayMatch } from '../../components/play-match'
+import { PaidMatch } from '../../components/paid-match'
+import { PageHeader } from '../../components/page-header'
 
 export default async function MatchPage({
   params,
   searchParams,
 }: {
   params: Promise<{ matchId: string }>
-  searchParams: Promise<{ actor?: string }>
+  searchParams: Promise<{ actor?: string; paid?: string }>
 }) {
   const [{ matchId }, query] = await Promise.all([params, searchParams])
   return (
-    <main>
+    <main className="arcade" id="main">
       <Header />
-      <section className="match-head shell">
-        <span className="eyebrow">LIVE MATCH / {matchId}</span>
-        <h1>Live game session</h1>
-      </section>
+      <PageHeader title="Live session" className="match-head" />
       <section className="shell">
-        <PlayMatch
-          matchId={matchId}
-          initialActor={query.actor ?? 'human_player'}
-        />
+        {query.paid === '1' ? (
+          <PaidMatch matchId={matchId} />
+        ) : (
+          <PlayMatch
+            matchId={matchId}
+            initialActor={query.actor ?? 'human_player'}
+          />
+        )}
       </section>
     </main>
   )

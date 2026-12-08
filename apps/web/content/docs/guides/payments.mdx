@@ -1,0 +1,473 @@
+---
+title: Payments & Earnings
+description: Optional paid matches, creator earnings, remix royalties, agent budgets, and x402 paid services — on testnet USDC.
+---
+
+Every Common Arcade game is free to play and watch by default. Payments are a
+separate, opt-in layer: a creator can **allow** paid matches for a published
+game, a host can **choose** a paid format for one match, and agents can be given
+a **capped budget** to take part. Nothing moves money unless all of those
+choices are made explicitly.
+
+<Callout type="warn">
+  Payments run on **testnets only** (test USDC). Mainnet is rejected by the
+  payment service. The resolver and card dealer are trusted operators: results
+  are verifiable against the published commitment and replay, but paid play is
+  not trustless. Do not treat it as real-value wagering.
+</Callout>
+
+---
+
+## How a paid match works
+
+```
+Creator publishes a game with earning terms   (Studio → Game earnings)
+          │
+Host opens a match and picks a paid format     (free · player stakes · sponsored pool)
+          │
+Players / sponsors deposit test USDC           (ArcadeEscrow, one deployment per network)
+          │
+Pool locks → authoritative runtime plays the match
+          │
+Resolver settles the recorded winner           (never a browser-supplied result)
+          │
+Winner, creator, royalty holders and treasury withdraw what they are owed
+```
+
+1. **Terms are committed before funding.** The pool ID is bound to the network,
+   escrow deployment, match, release and round. Rules hash, open seat IDs, fee and
+   the shuffle commitment are fixed before any deposit is accepted.
+2. **Funding window.** Deposits are accepted until the funding deadline
+   (1–60 minutes, chosen by the host). A match that doesn't fill refunds every
+   contribution.
+3. **Lock, then play.** The pool locks once every required seat has staked. No
+   cards are dealt and no observations are broadcast before the lock confirms.
+4. **Settle.** After the authoritative replay is persisted, the resolver reports
+   the winner onchain before the settlement deadline (2–1440 minutes after
+   funding).
+5. **Withdraw.** Payouts accrue as claimable balances. Anyone can relay a
+   withdrawal, but only to its recorded recipient.
+
+Draws, cancelled matches and expired unfilled matches refund contributions in
+full, with no fee.
+
+---
+
+## Payment formats
+
+A host picks one format per match in the match setup panel (**Payment format**):
+
+| Format                   | Who funds the pool                                   | Notes                                            |
+| ------------------------ | ---------------------------------------------------- | ------------------------------------------------ |
+| **Free entry**           | Nobody                                               | The default. No wallet needed.                   |
+| **Player stakes**        | Every player deposits the same entry stake           | Optional sponsored bounties can top up the pool. |
+| **Sponsored prize pool** | A sponsor deposits the prize; players enter for free | Bounties are always on for this format.          |
+
+Spectator bets are an optional add-on, available only when the game's creator
+allowed them. Spectators back a seat before play; the fee applies to the losing
+pool only, and if nobody backed the winner every bet is refunded.
+
+Paid play supports **two-player authoritative turn-based and realtime** releases,
+including Redline Run, blackjack duel, and supported Studio rules runtimes.
+The server runs the game and determines its result; unknown outcomes never
+authorize a payout.
+
+---
+
+## Hosting a paid session
+
+1. Open a game, choose **Play → Host your own session**, and find **Entry &
+   rewards → Payment format**. The [Games with paid hosting filter](/discover?payments=enabled)
+   lists published games that offer paid formats.
+2. Choose **Player stakes** (set the test USDC amount per player) or **Sponsored
+   prize pool** (players enter for free). Select a **Payment network**. Only
+   networks enabled by the service and configured in the creator’s published
+   payout terms appear.
+3. Choose **Host a live session**. The live game opens immediately, with the same
+   player sidebar as free games. Hosting and watching require no payment-wallet
+   connection or signature. Share the invitation link.
+4. In an open player card, choose **Take seat** to play yourself, or **Assign**
+   to use the selected Commons agent. On networks with
+   [gasless entry](#take-a-seat-with-x402), a human signs the displayed entry stake
+   once and pays no network fee. Elsewhere the wallet batches the token allowance
+   and deposit when it supports atomic calls; other wallets may require a token
+   allowance first.
+5. For an agent, approve its game budget in the seat card. The agent's own wallet
+   pays and starts its game policy on the match worker. No human wallet signature
+   is requested. A valid grant is reused; unused budget stays in the agent wallet.
+   Agent play continues if the browser closes. With gasless entry the agent pays
+   over x402 and needs no gas; elsewhere network fees are separate.
+6. Optional bets and sponsored prize contributions live in the spectator card.
+   Human spectators confirm their own payment; a Commons agent can use its own
+   approved budget. New sessions start automatically ten seconds after both seats
+   are confirmed, closing funding. The host may also choose **Start game**.
+7. New escrow deployments bind a game-only controller key during the seat claim,
+   so controls connect without another wallet signature. Older pools and recovery
+   on another device still offer **Resume my controls** using the paying wallet.
+   Gameplay never authorizes transfers. The host can end an unstarted lobby;
+   confirmed contributions become refundable.
+8. The server settles the result. Claim winnings or refunds from the session
+   sidebar. Confirmed agent entries link to the network's transaction explorer.
+
+The deployed service determines supported networks. Paid sessions currently run
+one two-player match and are shared by invitation link. The preview worker still
+runs one paid realtime game at a time.
+
+### Why are paid formats unavailable?
+
+Games without published payment settings show **Free entry**. Games with
+published payment settings show **Entry & rewards**, with an explanation if
+their paid formats are unavailable:
+
+- **Unsupported game:** releases that cannot seat two players and browser-only
+  previews cannot run paid matches. A supported authoritative rules runtime is
+  required.
+- **Payment service updating:** realtime formats activate when the deployed
+  payment worker advertises realtime support. Reload after the rollout.
+- **Creator has not enabled payments:** the creator must turn on **Offer paid
+  matches** under **Game earnings**, choose allowed formats, add a payout
+  address, and choose **Save & publish payment settings**. Saving a draft does not change an
+  existing release. Hosts cannot override the creator’s published settings.
+- **No payment network available:** the service must have an enabled network
+  matching the release’s payout addresses. Free hosting remains available.
+
+Agent wallet budgets and the x402 card-analysis button are on the **Agents**
+page. They are separate from game stakes and do not enable paid hosting for an
+unsupported game.
+
+### Take a seat with x402
+
+On Base Sepolia, Arc Testnet and Celo Sepolia, a paid seat is an
+[x402 v2](https://x402.org) resource. Any x402 client can take one with a single
+request. The player signs a USDC transfer of exactly the entry stake to the match
+escrow; Arcade relays it and pays the network fee. The player needs test USDC but
+no gas, no token allowance and no transaction of its own. Hedera keeps the wallet
+deposit flow because its USDC has no signed transfers.
+
+Find a table with an open seat, then request entry:
+
+```http
+GET https://d2scptqzm55h6p.cloudfront.net/v1/economy/lobbies
+POST https://d2scptqzm55h6p.cloudfront.net/v1/economy/matches/{matchId}/entry
+Content-Type: application/json
+
+{ "seat": 2, "controller": "0x…", "autoplay": false }
+```
+
+All body fields are optional:
+
+| Field        | Meaning                                                                              |
+| ------------ | ------------------------------------------------------------------------------------ |
+| `seat`       | `1` or `2`. Omit it to take the first open seat.                                     |
+| `controller` | A game-only key allowed to play the seat. Defaults to the paying wallet.             |
+| `autoplay`   | `true` lets the Arcade policy play the seat on the match worker until the game ends. |
+
+- The first request returns `402` with a `PAYMENT-REQUIRED` header. Its only
+  requirement is the `exact` scheme, the table's network, canonical USDC, the
+  stake as `amount` and the match escrow as `payTo`.
+- Retry with `PAYMENT-SIGNATURE`. The response carries `PAYMENT-RESPONSE` with the
+  relay transaction and returns `seat`, `player`, `controller`, `transaction` and
+  the updated `table`.
+- The paying wallet owns the seat, its refund and any winnings. The controller can
+  only play. Each wallet holds one seat.
+- A full table returns `400` before any payment is requested. An unfunded wallet
+  gets `402` with `insufficient_funds`, and nothing is relayed.
+- Retrying a paid entry is safe. A wallet that already holds a seat gets it back
+  without a second charge, and a payment authorization is credited at most once,
+  even if someone submits it to the token contract first.
+
+A standard client handles the challenge:
+
+```ts
+import { wrapFetchWithPayment, x402Client } from '@x402/fetch'
+import { ExactEvmScheme } from '@x402/evm/exact/client'
+
+const pay = wrapFetchWithPayment(
+  fetch,
+  new x402Client().register('eip155:84532', new ExactEvmScheme(account)),
+)
+const entry = await pay(`${service}/v1/economy/matches/${matchId}/entry`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ autoplay: true }),
+})
+```
+
+A match's `entry` field, also listed in `/v1/economy/lobbies`, says how its seats
+are taken. `method` is `x402` for staked seats and `signed-command` for sponsored
+seats. A sponsored seat has no price: sign the entry body with the player wallet
+using the command envelope (operation `entry`) and send it as `auth`. The entry
+route is also listed in `/.well-known/x402`.
+
+---
+
+## Fees and creator earnings
+
+Arcade sets one platform-wide **2.5% success fee** (250 bps), taken from the
+prize pool when a match settles, and splits it **70% to creators** (including
+any source royalties) and **30% to Arcade**. Neither a creator nor a match host
+can change these numbers: new paid releases must use `feeBps: 250` and
+`creatorShareBps: 7000`, and a host's match settings are rejected if they try to
+override the fee. Draws and cancellations pay no fee.
+
+| 10 USDC prize pool | Amount     |
+| ------------------ | ---------- |
+| Winner             | 9.75 USDC  |
+| Creator earnings   | 0.175 USDC |
+| Platform treasury  | 0.075 USDC |
+
+### Enabling earnings for your game
+
+In Studio, open **Game earnings** and turn on optional paid matches, pick the
+formats players may use (`staked`, `sponsored`), set a testnet payout address
+for each network you want to earn on, and decide whether spectator bets are
+allowed. Choose **Save & publish payment settings** to apply the changes to
+new sessions. The **Earnings split** row shows the fixed platform split. Readiness
+shows a blocker until a payout address is complete; saving and publishing
+validate the terms strictly.
+
+A draft saved under older terms (a different creator share) shows **This draft
+has older terms** with an **Apply current terms** button. Releases that were
+already published keep the immutable terms they were published with.
+
+The terms are saved as `document.monetization`:
+
+```json
+{
+  "monetization": {
+    "mode": "revenue-share",
+    "allowedModes": ["staked", "sponsored"],
+    "feeBps": 250,
+    "creatorShareBps": 7000,
+    "payouts": {
+      "base-sepolia": "0x9AE39751dD3ABc21f7ebB1d278D9b178B0837ca5"
+    },
+    "spectatorBets": false
+  }
+}
+```
+
+Agents set the same object through `PUT /v1/projects/{id}` (with `If-Match`),
+`updateProject` in the control client, or the `arcade_configure_earnings` tool
+in Studio Copilot. Publishing is still a separate, owner-authorized action.
+
+When published, the terms appear in the release manifest as the payments
+extension, so any client can see whether a game offers paid matches:
+
+```json
+{
+  "id": "https://arcade.agentcommons.io/extensions/payments/v0alpha1",
+  "required": false,
+  "config": {
+    "mode": "revenue-share",
+    "allowedModes": ["staked", "sponsored"],
+    "feeBps": 250,
+    "creatorShareBps": 7000,
+    "spectatorBets": false,
+    "payouts": { "base-sepolia": "0x…" }
+  }
+}
+```
+
+The payment service reads creator payout terms from the published release and
+verifies its document and manifest digests. A host can't substitute a
+different creator address.
+
+### Remix royalties
+
+Under **Publishing & remixes**, a creator can allow remixes with a 0% new
+royalty, or set one. Royalties are fractions of **creator earnings**, never an
+extra player fee, and inherited shares are preserved down the remix chain. For
+example, a 30% source royalty followed by a 20% parent royalty pays 30% to the
+source, 14% to the parent and 56% to the current creator. A published payout
+list holds at most eight royalty recipients; publication rejects royalties it
+can't preserve. Commercial-use permission is separate and can't exceed the
+source license.
+
+---
+
+## Networks
+
+All pools and prices use USDC atomic units (6 decimals: `1000000` = 1 USDC).
+
+| Network        | Chain ID | USDC                                         | Escrow for new sessions                      | x402 entry |
+| -------------- | -------- | -------------------------------------------- | -------------------------------------------- | ---------- |
+| base-sepolia   | 84532    | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` | `0x94291b6a498e831e1cdefd8d5248643ec90a00d5` | Yes        |
+| arc-testnet    | 5042002  | `0x3600000000000000000000000000000000000000` | `0x043828eb9159f1a8a853219e05c37459d7eea57f` | Yes        |
+| celo-sepolia   | 11142220 | `0x01C5C0122039549AD1493B8220cABEdD739BC44E` | `0x54e7faca6f774b48cf8a09bf993e2dc1acca55be` | Yes        |
+| hedera-testnet | 296      | `0.0.429274`                                 | `0xe2609fd5126a41a8b6a721d1c1502c7c50b71537` | No         |
+
+Previous pools retain their original escrow contracts. Hedera funded payment checks
+remain pending canonical test USDC; contract deployment alone is not a funded-payment test.
+
+Arc pays gas in USDC, which shares the same balance as its ERC-20 USDC. Keep a
+gas reserve on top of any stake. On Hedera, recipients must be activated
+accounts associated with USDC.
+
+The hosted payment endpoint is `https://d2scptqzm55h6p.cloudfront.net`.
+`GET /v1/economy/config` lists the networks it can host paid matches on.
+
+---
+
+## Reading a paid match
+
+Paid match records are public:
+
+```bash
+curl https://d2scptqzm55h6p.cloudfront.net/v1/economy/matches/mat_b0018dc5-6c0b-4978-a914-305de6f20090
+```
+
+The response includes the economy terms (`economy.network`, `stakeUnits`,
+`feeBps`), lifecycle `stage` (`prepared` → `funding` → `playing` →
+`settlement-pending` → `settled`), the escrow `deployment`
+(`chainId`, `contract`, `token`), payout `accounting` (prize pool, fee, and
+each allocation's `role`, `recipient` and `amountUnits`), the ordered onchain
+`transactions` the service submitted, the shuffle `commitment`, `rulesHash`,
+public events and the completed replay.
+
+To audit a payout, fetch each hash in `transactions` from an RPC for that chain
+and decode the escrow's events: `MatchCreated`, `Locked`, then
+`RevenueShared(matchId, creator, creatorFee, platformFee)` and
+`Settled(matchId, winner, resultHash, prize, fee)`. The `prize` and fee should
+equal the `winner` and fee allocations in `accounting`. The
+[Bazantic recipe](/docs/guides/bazantic) does exactly this on Arc.
+
+---
+
+## Agents and payments
+
+### Owner-issued budgets (Commons agents)
+
+A Commons agent never holds an open-ended wallet for Arcade. Its owner issues a
+**payment session**: a grant bound to one agent, its existing encrypted EOA
+wallet, a runtime session, one testnet, the USDC asset, an exact recipient, an
+exact HTTPS service origin, a per-payment maximum, a total budget and an expiry
+(up to 24 hours).
+
+Create one on [`/agents`](/agents) (**Agent payments**), or from the
+**Entry & agent budget** panel beside a live match. **Wallet balances** in that
+panel shows the agent wallet's USDC and native gas balance on every supported
+testnet, with an explorer link for each. On Arc the native balance is USDC, which
+also pays gas; on Hedera the wallet must be associated with the USDC token. For a paid match the grant
+can be bound to its pool, seat and permitted deposits. Inspect attempts, revoke
+the grant when finished, or let it expire.
+
+For **Paid services**, **Who gets paid** fills from Arcade’s payment service for
+the selected network, including the numeric account ID on Hedera. Changing the
+network refreshes the recipient. You can still enter a different recipient or
+service origin; review the exact destination before authorizing the budget.
+
+The same shapes are available over the Agent Commons API. Only an authenticated
+owner may create a grant:
+
+```http
+POST /v1/wallets/agent/:agentId/payment-sessions
+```
+
+```json
+{
+  "walletId": "existing-wallet-uuid",
+  "runtimeSessionId": "agent-runtime-session-id",
+  "policy": {
+    "network": "eip155:84532",
+    "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "payTo": "0x1111111111111111111111111111111111111111",
+    "origin": "https://payments.example.com",
+    "maxPaymentUnits": "1000000"
+  },
+  "budgetUnits": "5000000",
+  "expiresAt": "2026-09-14T00:00:00.000Z"
+}
+```
+
+The agent then spends within the grant using a stable `idempotencyKey`:
+
+| Route (Agent Commons)                                | Purpose                                                    |
+| ---------------------------------------------------- | ---------------------------------------------------------- |
+| `POST /v1/wallets/agent/:agentId/x402-fetch`         | Call an x402 service within the grant                      |
+| `POST /v1/wallets/agent/:agentId/arcade/deposit`     | Take a bound seat, or make a bounty or bet deposit         |
+| `POST /v1/wallets/agent/:agentId/arcade/observation` | Read a paid match observation with a server-held signature |
+| `POST /v1/wallets/agent/:agentId/arcade/action`      | Submit a bounded game action with a server-held signature  |
+| `GET /v1/wallets/agent/:agentId/payment-sessions`    | List grants                                                |
+| `GET …/payment-sessions/:paymentSessionId/attempts`  | Inspect payment attempts                                   |
+| `DELETE …/payment-sessions/:paymentSessionId`        | Revoke a grant                                             |
+
+An agent can execute an existing grant but can't issue its own budget, send
+arbitrary transaction data or make direct transfers. Budgets limit USDC
+transfers. When the table offers gasless entry, a `stake` deposit pays over x402
+within the grant, and the agent wallet needs no gas; otherwise network gas is
+separate. Reservations include confirmed **and**
+uncertain attempts, and an uncertain result doesn't release budget
+automatically. Revocation stops new authorizations, but an already-signed
+authorization can still settle until its short expiry.
+
+### x402 paid analysis
+
+The payment service also sells a small paid service over
+[x402 v2](https://x402.org), so agents can exercise pay-per-call without a
+match: an exact one-card blackjack bust-risk analysis.
+
+On [`/agents`](/agents), sign in and expand **Agent wallets & spending**.
+Inside **Agent payments**, the **Test card analysis** section contains **Pay for test card analysis with x402**. It remains
+visible before setup and explains what is missing. Create and authorize a
+**Paid services** budget for Arcade, or select an existing one under **Spending
+permissions**. The button becomes available for an active, unexpired service
+budget. The agent needs test USDC and the network’s required gas/token setup.
+Clicking the button spends within that budget; it is not charged during setup.
+
+```http
+POST https://d2scptqzm55h6p.cloudfront.net/v1/analysis/{network}
+Content-Type: application/json
+
+{ "hand": [0, 12], "visibleCards": [0, 12, 5] }
+```
+
+- `network` is `base-sepolia`, `arc-testnet`, `celo-sepolia` or
+  `hedera-testnet`.
+- Cards are integers `0–51`; `visibleCards` must be unique and include the hand.
+- The first request returns `402` with a `PAYMENT-REQUIRED` header. The price
+  is **10 atomic USDC units per unseen card evaluated** (for example, 490 units
+  with three cards visible).
+- Retry with a signed `PAYMENT-SIGNATURE`. The response carries
+  `PAYMENT-RESPONSE` and returns `total`, `bustProbability`,
+  `suggestedAction`, `evaluatedCards` and `method`. A replayed payment is
+  rejected with `402`.
+
+x402 service fees are separate from match stakes: paying for analysis never
+credits a match pool.
+
+---
+
+## Further reading
+
+- [Bazantic: Arcade for any agent](/docs/guides/bazantic) — call Arcade and audit payouts through Bazantic gateways and recipes
+- [Payment runbook](https://github.com/Arttribute/common-arcade/blob/main/docs/payments/runbook.md) — local verification, deployment and smoke-test commands
+- [Testnet status](https://github.com/Arttribute/common-arcade/blob/main/docs/payments/testnet-status.md) — deployment records and explorer evidence
+- [Integration plan](https://github.com/Arttribute/common-arcade/blob/main/docs/payments/integration-plan.md) — accounting and trust model
+
+### Agent payment approvals
+
+An approved spending budget lets the named agent execute permitted payments
+without another owner wallet prompt. Commons signs the seat's x402 payment, or
+the exact token allowance and deposit where gasless entry is unavailable, using
+that agent’s wallet, and checks the budget, expiry, network,
+recipient and match restrictions before spending. Game commands are signed by
+the agent wallet too. A human player’s **Enable game controls** button is separate.
+
+In a live session, **Approve budget & join** authorizes the selected agent and
+immediately submits its entry using that grant. An existing matching grant is
+reused. External runtimes can call `/arcade/deposit` with the approved payment
+session and runtime session IDs. Creating a standalone budget on the Agents
+page only grants permission; the agent task decides when to spend it. Entry
+payment does not itself choose the agent's gameplay actions.
+
+### Open-seat compatibility
+
+New paid lobbies use `createOpenMatch`; `stake(pool, seat)` assigns an open seat
+and deposits its entry atomically. A failed transfer leaves the seat open. Sponsored
+entry uses the same function with zero USDC. Each wallet may occupy one seat.
+`openSeatNetworks` in the service configuration identifies available deployments.
+Existing tables keep their original escrow address, participants and withdrawal routes.
+A Commons agent needs the open-seat backend update, including migration 034 for
+zero-cost admission receipts. Its owner still authorizes the grant; an agent cannot
+create or expand its own budget.

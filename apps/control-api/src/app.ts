@@ -1,12 +1,25 @@
+import {
+  publishedReleases,
+  releaseIsPublished,
+  type GamePublicationRecord,
+} from './publication.js'
+import { REVIEWS_PER_SESSION, reviewStrategy } from './coaching.js'
+import { catalogMetadata } from './catalog.js'
 import { createBrowserTestApi } from './browser-tests.js'
 import { createRecordingApi } from './recordings.js'
 import { bodyLimit } from 'hono/body-limit'
 import {
   CommonsServiceError,
+  CopilotRequestError,
+  commonsRequest,
   createStudioApi,
   type CopilotJobInvocation,
 } from './studio.js'
-import { createAuthenticator, IdentityError } from './identity.js'
+import {
+  commonsDelegation,
+  createAuthenticator,
+  IdentityError,
+} from './identity.js'
 import {
   DynamoDocumentStore,
   MemoryDocumentStore,
@@ -191,9 +204,11 @@ function problem(
         status: error.status,
         detail: error.message,
         code:
-          error.status === 402
-            ? 'COMMONS_CREDITS_REQUIRED'
-            : 'COMMONS_AGENT_UNAVAILABLE',
+          error.status === 401
+            ? 'COMMONS_AUTH_REQUIRED'
+            : error.status === 402
+              ? 'COMMONS_CREDITS_REQUIRED'
+              : 'COMMONS_AGENT_UNAVAILABLE',
         requestId: requestIdValue,
         retryable: error.status === 429 || error.status === 502,
       },
@@ -219,7 +234,14 @@ function problem(
       },
     }
   }
-  if (error instanceof ZodError) {
+  if (
+    error instanceof ZodError ||
+    (error &&
+      typeof error === 'object' &&
+      (error as { name?: string }).name === 'ZodError' &&
+      Array.isArray((error as { issues?: unknown }).issues))
+  ) {
+    const validation = error as ZodError
     return {
       status: 422,
       body: {
@@ -230,7 +252,7 @@ function problem(
         code: 'INVALID_REQUEST',
         requestId: requestIdValue,
         retryable: false,
-        violations: error.issues.map((issue) => ({
+        violations: validation.issues.map((issue) => ({
           field: issue.path.join('.') || 'body',
           code: issue.code,
           message: issue.message,
@@ -238,7 +260,11 @@ function problem(
       },
     }
   }
-  if (error instanceof LocalPlatformError || error instanceof ApiError) {
+  if (
+    error instanceof LocalPlatformError ||
+    error instanceof ApiError ||
+    error instanceof CopilotRequestError
+  ) {
     return {
       status: error.status as ContentfulStatusCode,
       body: {
@@ -252,7 +278,10 @@ function problem(
         detail: error.message,
         code: error.code,
         requestId: requestIdValue,
-        retryable: error instanceof ApiError ? error.retryable : false,
+        retryable:
+          error instanceof ApiError
+            ? error.retryable
+            : error.status === 429 || error.status >= 500,
       },
     }
   }
@@ -273,6 +302,10 @@ function problem(
 
 export function createApp(options: ControlApiOptions = {}) {
   const app = new Hono()
+  // Carried before any route runs so every authenticate() in the request,
+  // including those inside the studio and recording sub-apps, sees the same
+  // delegated creator.
+  app.use('*', commonsDelegation)
   const store =
     options.store ??
     (process.env.ARCADE_STUDIO_TABLE
@@ -307,6 +340,16 @@ export function createApp(options: ControlApiOptions = {}) {
       : undefined
 
   app.use('*', requestId())
+  // Some bundled validation errors do not inherit the host realm's Error.
+  // Hono rethrows those; normalize them before they escape the Lambda adapter.
+  app.use('*', async (context, next) => {
+    try {
+      await next()
+    } catch (error) {
+      const response = problem(error, context.get('requestId'))
+      return context.json(response.body, response.status)
+    }
+  })
   app.use('*', bodyLimit({ maxSize: 256 * 1024 }))
   if (options.logRequests !== false) app.use('*', logger())
   app.use(
@@ -324,6 +367,15 @@ export function createApp(options: ControlApiOptions = {}) {
     }),
   )
 
+  app.on(
+    'GET',
+    ['/v1/schemas/game-document', '/v1/schemas/v0alpha1/game-document'],
+    (c) =>
+      c.json({
+        ...z.toJSONSchema(gameDocumentSchema),
+        $id: 'https://arcade.agentcommons.io/api/arcade/v1/schemas/v0alpha1/game-document',
+      }),
+  )
   app.use('/v1/matches*', async (c, next) => {
     if (options.platform || !process.env.ARCADE_REALTIME_CONTROL_URL)
       return next()
@@ -345,6 +397,18 @@ export function createApp(options: ControlApiOptions = {}) {
       redirect: 'error',
       signal: AbortSignal.timeout(20000),
     })
+    if (!response.ok && !response.headers.get('content-type')?.includes('json'))
+      return c.json(
+        {
+          type: 'https://arcade.agentcommons.io/problems/service-unavailable',
+          title: 'Match service unavailable',
+          status: response.status,
+          detail: 'The match service is temporarily unavailable. Please retry.',
+          code: 'SERVICE_UNAVAILABLE',
+          retryable: true,
+        },
+        response.status as ContentfulStatusCode,
+      )
     return new Response(response.body, {
       status: response.status,
       headers: {
@@ -374,6 +438,18 @@ export function createApp(options: ControlApiOptions = {}) {
       redirect: 'error',
       signal: AbortSignal.timeout(20000),
     })
+    if (!response.ok && !response.headers.get('content-type')?.includes('json'))
+      return c.json(
+        {
+          type: 'https://arcade.agentcommons.io/problems/service-unavailable',
+          title: 'Match service unavailable',
+          status: response.status,
+          detail: 'The match service is temporarily unavailable. Please retry.',
+          code: 'SERVICE_UNAVAILABLE',
+          retryable: true,
+        },
+        response.status as ContentfulStatusCode,
+      )
     return new Response(response.body, {
       status: response.status,
       headers: {
@@ -463,30 +539,38 @@ export function createApp(options: ControlApiOptions = {}) {
     }),
   )
 
-  app.get('/v1/games', async (context) =>
-    context.json({
-      games: [
-        await getTicTacToeManifest(),
-        ...(
-          await store.list<{ version: number; release: StudioRelease }>(
-            'releases',
-          )
-        ).map((r) => r.release.manifest),
-      ].filter(
-        (g, i, all) =>
-          all.findLastIndex((x) => x.metadata.id === g.metadata.id) === i,
+  app.get('/v1/games', async (context) => {
+    const releases = await publishedReleases(store)
+    // Discovery orders by when a game first went public, not its latest revision.
+    const firstPublishedAt = new Map<string, string>()
+    for (const { release } of releases) {
+      const gameId = release.manifest.metadata.id
+      const earliest = firstPublishedAt.get(gameId)
+      if (release.publishedAt && (!earliest || release.publishedAt < earliest))
+        firstPublishedAt.set(gameId, release.publishedAt)
+    }
+    const games = releases
+      .map(({ release }) => release.manifest)
+      .filter(
+        (game, index, all) =>
+          all.findLastIndex(
+            (candidate) => candidate.metadata.id === game.metadata.id,
+          ) === index,
+      )
+    return context.json({
+      games,
+      catalog: await catalogMetadata(
+        store,
+        games.map((game) => game.metadata.id),
+        firstPublishedAt,
       ),
       nextCursor: null,
-    }),
-  )
+    })
+  })
 
   app.get('/v1/games/:gameId', async (context) =>
     context.json(
-      (
-        await store.list<{ version: number; release: StudioRelease }>(
-          'releases',
-        )
-      )
+      (await publishedReleases(store))
         .map((r) => r.release.manifest)
         .findLast((g) => g.metadata.id === context.req.param('gameId')) ??
         (context.req.param('gameId') === 'gam_tictactoe1'
@@ -508,11 +592,7 @@ export function createApp(options: ControlApiOptions = {}) {
         status: 'published' as const,
         profiles: builtin.spec.profiles,
       },
-      ...(
-        await store.list<{ version: number; release: StudioRelease }>(
-          'releases',
-        )
-      ).map(({ release: r }) => ({
+      ...(await publishedReleases(store)).map(({ release: r }) => ({
         id: r.id,
         gameId: r.manifest.metadata.id,
         version: r.manifest.metadata.version,
@@ -558,6 +638,13 @@ export function createApp(options: ControlApiOptions = {}) {
       )
     }
     const body = createMatchBody.parse(await context.req.json())
+    if (!(await releaseIsPublished(store, body.releaseId)))
+      throw new ApiError(
+        'GAME_UNPUBLISHED',
+        409,
+        false,
+        'This game is unavailable for new sessions. The creator can publish it again.',
+      )
     const match = await requirePlatform().createMatch({
       ...body,
       idempotencyKey,
@@ -566,9 +653,33 @@ export function createApp(options: ControlApiOptions = {}) {
     return context.json(match, 201)
   })
 
-  app.get('/v1/matches', async (context) =>
-    context.json({ matches: await requirePlatform().listPublicMatches() }),
-  )
+  app.get('/v1/matches', async (context) => {
+    const scope = z
+      .enum(['public', 'mine'])
+      .parse(context.req.query('scope') ?? 'public')
+    const actorId =
+      scope === 'mine'
+        ? (
+            await authenticate(
+              context.req.header('Authorization'),
+              'matches:play',
+            )
+          ).id
+        : undefined
+    context.header('Cache-Control', 'private, no-store')
+    const matches = await requirePlatform().listPublicMatches(actorId)
+    const hidden =
+      scope === 'public'
+        ? new Set(
+            (await store.list<GamePublicationRecord>('game-publications'))
+              .filter((record) => !record.isPublished)
+              .map((record) => record.projectId.replace(/^prj_/, 'gam_')),
+          )
+        : new Set<string>()
+    return context.json({
+      matches: matches.filter((match) => !hidden.has(match.gameId)),
+    })
+  })
 
   app.post('/v1/matchmaking', async (context) => {
     const identity = await authenticate(
@@ -584,6 +695,13 @@ export function createApp(options: ControlApiOptions = {}) {
         'Idempotency-Key is required for matchmaking.',
       )
     const body = findMatchBody.parse(await context.req.json())
+    if (!(await releaseIsPublished(store, body.releaseId)))
+      throw new ApiError(
+        'GAME_UNPUBLISHED',
+        409,
+        false,
+        'This game is unavailable for new sessions. The creator can publish it again.',
+      )
     return context.json(
       await requirePlatform().findOrCreateMatch({
         ...body,
@@ -594,6 +712,18 @@ export function createApp(options: ControlApiOptions = {}) {
     )
   })
 
+  app.delete('/v1/matches/:matchId', async (context) => {
+    const actor = await authenticate(
+      context.req.header('Authorization'),
+      'matches:play',
+    )
+    return context.json(
+      await requirePlatform().abandonMatch(
+        context.req.param('matchId'),
+        actor.id,
+      ),
+    )
+  })
   app.get('/v1/matches/:matchId', async (context) =>
     context.json(
       await requirePlatform().getMatch(
@@ -613,6 +743,223 @@ export function createApp(options: ControlApiOptions = {}) {
     ),
   )
 
+  // Agents stay engaged in live play: they review the match on a loop and
+  // keep or replace a strategy script that the match worker executes at game
+  // speed. There is no autoplay; a seat with no recent review does nothing.
+  const strategyEvent = async (
+    matchId: string,
+    seatId: string,
+    applied: { requestId: string; decision: string },
+    source: string,
+    note?: string,
+  ) => {
+    if (applied.decision !== 'replace') return
+    await store.put(
+      `match-strategy-events:${matchId}`,
+      `${seatId}:${applied.requestId}`,
+      {
+        version: 1,
+        ...applied,
+        ...(note ? { prompt: note } : {}),
+        source,
+        type: 'policy.strategy.changed',
+        createdAt: new Date().toISOString(),
+      },
+    )
+  }
+
+  app.post(
+    '/v1/matches/:matchId/seats/:seatId/strategy/requests',
+    async (context) => {
+      const p = await authenticate(
+        context.req.header('Authorization'),
+        'matches:play',
+      )
+      const body = z
+        .object({
+          agentId: z.string().min(1).max(200).optional(),
+          waitForDecisionPoint: z.boolean().optional(),
+        })
+        .strict()
+        .parse(await context.req.json().catch(() => ({})))
+      return context.json(
+        await requirePlatform().prepareStrategyUpdate(
+          context.req.param('matchId'),
+          context.req.param('seatId'),
+          p.id,
+          body,
+        ),
+      )
+    },
+  )
+
+  app.delete(
+    '/v1/matches/:matchId/seats/:seatId/strategy/requests/:requestId',
+    async (context) => {
+      await authenticate(context.req.header('Authorization'), 'matches:play')
+      requirePlatform().cancelStrategyUpdate(
+        context.req.param('matchId'),
+        context.req.param('seatId'),
+        context.req.param('requestId'),
+      )
+      return context.json({ cancelled: true })
+    },
+  )
+
+  app.put('/v1/matches/:matchId/seats/:seatId/strategy', async (context) => {
+    const p = await authenticate(
+      context.req.header('Authorization'),
+      'matches:play',
+    )
+    const body = z
+      .object({
+        requestId: z.string().min(1).max(200),
+        controllerId: z.string().min(1).max(200),
+        update: z.json(),
+      })
+      .strict()
+      .parse(await context.req.json())
+    const matchId = context.req.param('matchId'),
+      seatId = context.req.param('seatId')
+    const applied = await requirePlatform().applyStrategyUpdate(
+      matchId,
+      seatId,
+      p.id,
+      body.requestId,
+      body.controllerId,
+      body.update,
+    )
+    await strategyEvent(matchId, seatId, applied, 'agent-strategy-update')
+    return context.json(applied)
+  })
+
+  const reviewBody = z
+    .object({
+      agentId: z.string().min(1).max(200),
+      note: z.string().trim().min(1).max(2000).optional(),
+      sessionId: z.string().min(1).max(200).optional(),
+    })
+    .strict()
+  const commonsReview = async (
+    p: Awaited<ReturnType<typeof authenticate>>,
+    matchId: string,
+    seatId: string,
+    body: z.infer<typeof reviewBody>,
+  ) => {
+    const platform = requirePlatform()
+    // The Commons service checks access to the requested agent under this owner's token.
+    await commonsRequest(p, `/v1/agents/${encodeURIComponent(body.agentId)}`)
+    const prepared = await platform.prepareStrategyUpdate(
+      matchId,
+      seatId,
+      p.id,
+      {
+        agentId: body.agentId,
+        waitForDecisionPoint: true,
+      },
+    )
+    let sessionId = body.sessionId
+    const discrete = ['turn-based', 'simultaneous'].includes(prepared.mode)
+    // Nothing to decide yet: keep the running script and skip a model call.
+    // A first strategy is always planned, even in the lobby.
+    if (
+      prepared.strategyEpoch > 0 &&
+      !body.note &&
+      (prepared.status !== 'running' ||
+        (discrete && !prepared.decisionPoint.ready))
+    ) {
+      platform.cancelStrategyUpdate(matchId, seatId, prepared.requestId)
+      return {
+        seatId,
+        status: 'waiting',
+        strategy: prepared.strategy,
+        strategyEpoch: prepared.strategyEpoch,
+        reason: prepared.lastReason ?? '',
+        ...(sessionId ? { sessionId } : {}),
+        reviewsPerSession: REVIEWS_PER_SESSION,
+        performance: prepared.performance,
+        engaged: prepared.engaged,
+        nextReviewInMs: discrete ? 0 : 3_000,
+      }
+    }
+    try {
+      const update = await reviewStrategy(p, body.agentId, prepared, {
+        ...(body.note ? { note: body.note } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        onSessionId: (id) => {
+          sessionId = id
+        },
+      })
+      const applied = await platform.applyStrategyUpdate(
+        matchId,
+        seatId,
+        p.id,
+        prepared.requestId,
+        prepared.controllerId,
+        update,
+      )
+      await strategyEvent(
+        matchId,
+        seatId,
+        applied,
+        body.note ? 'agent-coaching' : 'agent-review',
+        body.note,
+      )
+      return {
+        ...applied,
+        ...(sessionId ? { sessionId } : {}),
+        reviewsPerSession: REVIEWS_PER_SESSION,
+        performance: prepared.performance,
+        engaged: true,
+      }
+    } catch (error) {
+      // Release a held turn now instead of waiting out the planning window.
+      platform.cancelStrategyUpdate(matchId, seatId, prepared.requestId)
+      throw error
+    }
+  }
+
+  app.post(
+    '/v1/matches/:matchId/seats/:seatId/strategy/review',
+    async (context) => {
+      const p = await authenticate(
+        context.req.header('Authorization'),
+        'matches:play',
+      )
+      const body = reviewBody.parse(await context.req.json())
+      return context.json(
+        await commonsReview(
+          p,
+          context.req.param('matchId'),
+          context.req.param('seatId'),
+          body,
+        ),
+      )
+    },
+  )
+
+  app.post('/v1/matches/:matchId/seats/:seatId/coach', async (context) => {
+    const p = await authenticate(
+      context.req.header('Authorization'),
+      'matches:play',
+    )
+    const body = z
+      .object({
+        prompt: z.string().trim().min(1).max(2000),
+        agentId: z.string().min(1).max(200),
+      })
+      .strict()
+      .parse(await context.req.json())
+    return context.json(
+      await commonsReview(
+        p,
+        context.req.param('matchId'),
+        context.req.param('seatId'),
+        { agentId: body.agentId, note: body.prompt },
+      ),
+    )
+  })
+
   app.post('/v1/matches/:matchId/seats/:seatId/claim', async (context) => {
     const actorId = (
       await authenticate(context.req.header('Authorization'), 'matches:play')
@@ -628,6 +975,44 @@ export function createApp(options: ControlApiOptions = {}) {
       }),
     )
   })
+
+  for (const operation of ['release', 'controller'] as const) {
+    app.post(
+      `/v1/matches/:matchId/seats/:seatId/${operation}`,
+      async (context) => {
+        const actor = await authenticate(
+          context.req.header('Authorization'),
+          'matches:play',
+        )
+        const binding = z.object({
+          expectedControllerId: z.string().min(1).max(200),
+        })
+        const raw = await context.req.json()
+        const request = {
+          matchId: context.req.param('matchId'),
+          seatId: context.req.param('seatId'),
+          actorId: actor.id,
+        }
+        if (operation === 'release')
+          return context.json(
+            await requirePlatform().releaseSeat({
+              ...request,
+              ...binding.strict().parse(raw),
+            }),
+          )
+        const body = binding
+          .extend({
+            controllerId: z.string().min(1).max(200),
+            controllerKind: z.enum(['human', 'agent']),
+          })
+          .strict()
+          .parse(raw)
+        return context.json(
+          await requirePlatform().changeSeatController({ ...request, ...body }),
+        )
+      },
+    )
+  }
 
   app.post('/v1/matches/:matchId/join', async (context) => {
     const actorId = (
@@ -679,24 +1064,49 @@ export function createApp(options: ControlApiOptions = {}) {
     )
   })
 
-  app.get('/v1/matches/:matchId/replay', async (context) =>
-    context.json(
-      requirePlatform().getReplay(
-        context.req.param('matchId'),
-        await optionalMatchActor(context.req.header('Authorization')),
-      ),
-    ),
-  )
+  // Replays contain the seed and private checkpoints. Even the host may be a
+  // player, so no live round may disclose its replay through the public API.
+  async function assertRoundFinished(
+    matchId: string,
+    actorId?: string,
+    round?: number,
+  ) {
+    const match = await requirePlatform().getMatch(matchId, actorId)
+    if (round !== undefined && round < (match.series?.currentRound ?? 1)) return
+    if (['lobby', 'ready', 'running', 'paused'].includes(match.status))
+      throw new ApiError(
+        'REPLAY_NOT_AVAILABLE',
+        409,
+        false,
+        'The full replay becomes available when this round ends.',
+      )
+  }
+  app.get('/v1/matches/:matchId/replay', async (context) => {
+    const matchId = context.req.param('matchId')
+    const actorId = await optionalMatchActor(
+      context.req.header('Authorization'),
+    )
+    const replay = requirePlatform().getReplay(matchId, actorId)
+    await assertRoundFinished(matchId, actorId)
+    context.header('Cache-Control', 'private, no-store')
+    return context.json(replay)
+  })
 
-  app.get('/v1/matches/:matchId/rounds/:round/replay', async (context) =>
-    context.json(
-      requirePlatform().getRoundReplay(
-        context.req.param('matchId'),
-        z.coerce.number().int().positive().parse(context.req.param('round')),
-        await optionalMatchActor(context.req.header('Authorization')),
-      ),
-    ),
-  )
+  app.get('/v1/matches/:matchId/rounds/:round/replay', async (context) => {
+    const matchId = context.req.param('matchId')
+    const round = z.coerce
+      .number()
+      .int()
+      .positive()
+      .parse(context.req.param('round'))
+    const actorId = await optionalMatchActor(
+      context.req.header('Authorization'),
+    )
+    const replay = requirePlatform().getRoundReplay(matchId, round, actorId)
+    await assertRoundFinished(matchId, actorId, round)
+    context.header('Cache-Control', 'private, no-store')
+    return context.json(replay)
+  })
 
   app.post('/v1/test-runs', async (context) => {
     requirePlatform()
@@ -859,17 +1269,38 @@ function openApiDocument(serverUrl: string) {
       '/v1/projects/{id}/collaborators': {
         put: { summary: 'Set owner-managed edit, test, and comment grants' },
       },
+      '/v1/projects/{id}/publication': {
+        get: { summary: 'Read project publication availability' },
+      },
+      '/v1/projects/{id}/unpublish': {
+        post: {
+          summary:
+            'Owner unpublishes all game releases; existing sessions and history remain available',
+        },
+      },
       '/v1/projects/{id}/publish': {
         post: { summary: 'Publish the If-Match revision' },
       },
       '/v1/projects/{id}/runs': {
-        post: { summary: 'Create a pinned two-player test run' },
+        post: {
+          summary: 'Run a bounded authoritative determinism and timing test',
+        },
       },
       '/v1/projects/{id}/copilot': {
         post: { summary: 'Request a validated proposal from a Commons agent' },
       },
       '/v1/projects/{id}/copilot-session': {
         get: { summary: 'Resume the durable Studio copilot conversation' },
+      },
+      '/v1/projects/{id}/copilot-sessions': {
+        get: { summary: 'List this game’s Commons conversations' },
+        post: { summary: 'Start a new Commons conversation for this game' },
+      },
+      '/v1/projects/{id}/copilot-changes': {
+        get: { summary: 'Review proposed Copilot changes for this game' },
+      },
+      '/v1/projects/{id}/copilot-changes/{changeId}/{action}': {
+        post: { summary: 'Approve or reject a version-bound Copilot proposal' },
       },
       '/v1/studio/runs/{id}': {
         get: {
@@ -908,9 +1339,48 @@ function openApiDocument(serverUrl: string) {
           summary: 'Choose a legal action for the expected browser test step',
         },
       },
+      '/v1/studio/browser-runs/{id}/controllers/{seatId}/coach': {
+        post: {
+          summary:
+            'Have the owner’s agent prepare and replace its playtest strategy',
+        },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/strategy/requests': {
+        post: {
+          summary:
+            'Open a strategy review for an owned agent seat: observation, running script, performance and cadence',
+        },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/strategy/requests/{requestId}': {
+        delete: { summary: 'Abandon an open strategy review' },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/strategy': {
+        put: {
+          summary:
+            'Keep or replace the strategy script the match worker executes for the seat',
+        },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/strategy/review': {
+        post: {
+          summary:
+            'Run one strategy review with an owned Commons agent, optionally with owner coaching',
+        },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/coach': {
+        post: {
+          summary:
+            'Coach an owned Commons agent seat through a strategy review',
+        },
+      },
       '/v1/studio/browser-runs/{id}/controllers/{seatId}/strategy': {
         post: {
-          summary: 'Schedule a human-authored agent strategy update',
+          summary: 'Replace an agent strategy',
+        },
+      },
+      '/v1/studio/browser-runs/{id}/telemetry/{batchId}': {
+        post: {
+          summary:
+            'Save an idempotent batch of sampled client-observed realtime diagnostics',
         },
       },
       '/v1/projects/{id}/recordings': {
@@ -933,7 +1403,44 @@ function openApiDocument(serverUrl: string) {
       '/v1/access-keys/{id}': {
         delete: { summary: 'Revoke an owned access key' },
       },
-      '/v1/games': { get: { summary: 'Discover games' } },
+      '/v1/games': {
+        get: {
+          summary: 'Discover published games',
+          description:
+            'Canonical manifests remain unchanged. Separate catalog metadata is keyed by game ID and contains the curated isFeatured flag and publishedAt, when the game first went public.',
+          responses: {
+            '200': {
+              description: 'Published games and catalog metadata',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['games', 'catalog', 'nextCursor'],
+                    properties: {
+                      games: { type: 'array', items: { type: 'object' } },
+                      catalog: {
+                        type: 'object',
+                        additionalProperties: {
+                          type: 'object',
+                          required: ['isFeatured'],
+                          properties: {
+                            isFeatured: { type: 'boolean' },
+                            publishedAt: {
+                              type: 'string',
+                              format: 'date-time',
+                            },
+                          },
+                        },
+                      },
+                      nextCursor: { type: ['string', 'null'] },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
       '/v1/games/{gameId}': { get: { summary: 'Inspect a game manifest' } },
       '/v1/games/{gameId}/releases': {
         get: { summary: 'List immutable releases for a game' },
@@ -945,7 +1452,22 @@ function openApiDocument(serverUrl: string) {
         get: { summary: 'List public live and lobby matches' },
         post: { summary: 'Create an idempotent match' },
       },
-      '/v1/matches/{matchId}': { get: { summary: 'Inspect a match' } },
+      '/v1/matches/{matchId}': {
+        get: { summary: 'Inspect a match' },
+        delete: { summary: 'End a match owned by the caller' },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/release': {
+        post: {
+          summary:
+            'Release your seat, cancel held input and revoke its control sessions',
+        },
+      },
+      '/v1/matches/{matchId}/seats/{seatId}/controller': {
+        post: {
+          summary:
+            'Atomically switch your seat between human and agent controllers',
+        },
+      },
       '/v1/matches/{matchId}/seats/{seatId}/claim': {
         post: { summary: 'Claim a seat for the authenticated actor' },
       },

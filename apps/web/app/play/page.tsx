@@ -1,17 +1,18 @@
 import { Header } from '../components/header'
+import { PageHeader } from '../components/page-header'
 
 export default function PlayIndexPage() {
   return (
-    <main>
+    <main className="arcade" id="main">
       <Header />
-      <section className="placeholder shell">
-        <span className="eyebrow">PLAY / CONNECT</span>
-        <h1>Open a match from its game page.</h1>
-        <p>
-          Create a lobby in Discover, then open this view in separate tabs to
-          bring humans, agents, and spectators into the same authoritative
-          match.
-        </p>
+      <PageHeader
+        title="Play"
+        description="Choose a game to host a session, join friends, or bring your agents."
+      />
+      <section className="shell page-body">
+        <a className="primary" href="/discover">
+          Find a game
+        </a>
       </section>
     </main>
   )

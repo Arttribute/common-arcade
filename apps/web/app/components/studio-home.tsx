@@ -1,12 +1,15 @@
 'use client'
-import { AccountMenu } from './account-menu'
+import { Header } from './header'
+import { PageHeader } from './page-header'
+import { GameArtwork } from './game-artwork'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { ArrowLeft, ArrowUpRight, Gamepad2, Plus } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
 import { emptyBrowserDocument, type StudioProject } from '@common-arcade/studio'
 import { ArcadeComposer, useArcadeIdentity } from './studio-composer'
 import { arcade } from '../../lib/api'
+import { ExternalAgentDialog } from './external-agent-dialog'
 
 export function StudioHome() {
   const identity = useArcadeIdentity(),
@@ -17,7 +20,8 @@ export function StudioHome() {
     [error, setError] = useState('')
   const [projects, setProjects] = useState<StudioProject[]>([])
   useEffect(() => {
-    if (identity.copilotId) setAgentId(identity.copilotId)
+    if (identity.copilotId)
+      setAgentId((current) => current || identity.copilotId)
   }, [identity.copilotId])
   useEffect(() => {
     if (identity.user)
@@ -44,7 +48,9 @@ export function StudioHome() {
       // shape in the studio instead of waiting on this page for it to appear.
       sessionStorage.setItem(
         `arcade-prompt:${project.id}`,
-        generate ? prompt : '',
+        generate
+          ? JSON.stringify({ message: prompt, agentId, attachments, model })
+          : '',
       )
       router.push(`/studio/${project.id}`)
     } catch (e) {
@@ -60,29 +66,15 @@ export function StudioHome() {
     }
   }
   return (
-    <main className="studio-home">
-      <header>
-        <Link href="/discover">
-          <ArrowLeft size={16} />
-          Common Arcade
-        </Link>
-        <nav>
-          <Link href="/agents">My agents</Link>
-          <Link href="/docs">Documentation</Link>
-          <AccountMenu user={identity.user} />
-        </nav>
-      </header>
+    <main className="arcade studio-home" id="main">
+      <Header />
+      <PageHeader title="Studio" description="Create and manage your games." />
       <section className="studio-home-create">
-        <span className="studio-home-eyebrow">
-          <Gamepad2 size={17} />
-          Arcade Studio
-        </span>
-        <h1>What shall we play?</h1>
+        <h2>What shall we play?</h2>
         <p>
           Create a game or simulation with your Commons agents.
           <br />
-          Every new game starts as a blank project. Copilot builds from your
-          idea.
+          Imagine it. Build it. Make it yours.
         </p>
         <ArcadeComposer
           value={prompt}
@@ -100,6 +92,15 @@ export function StudioHome() {
           </p>
         )}
         {error && <p role="alert">{error}</p>}
+        <ExternalAgentDialog
+          signedIn={!!identity.user}
+          trigger={
+            <button type="button" className="studio-external-agent-trigger">
+              <SquareTerminal size={14} aria-hidden />
+              Build with Claude Code, Codex or your own agent
+            </button>
+          }
+        />
         {!identity.user && !identity.loading && (
           <a
             className="ac-button ac-button-primary"
@@ -110,9 +111,9 @@ export function StudioHome() {
         )}
         <div className="studio-home-suggestions">
           {[
-            'A four-in-a-row strategy duel',
-            'A five-by-five line-building game',
-            'A fast competitive three-in-a-row variant',
+            'A neon racing game with drifting',
+            'A cooperative space adventure',
+            'A tactical card duel',
           ].map((idea) => (
             <button key={idea} onClick={() => setPrompt(idea)} disabled={busy}>
               {idea}
@@ -122,34 +123,50 @@ export function StudioHome() {
         </div>
       </section>
       {identity.user && (
-        <section className="studio-home-projects">
-          <div>
-            <h2>Your projects</h2>
+        <section className="studio-games">
+          <div className="studio-games-heading">
+            <h2>Your games</h2>
             <button
-              className="ac-button"
+              className="ui-button"
               disabled={busy}
               onClick={() => void create([], false)}
             >
-              <Plus size={14} />
+              <Plus size={14} aria-hidden />
               Blank project
             </button>
           </div>
           {projects.length ? (
-            <div className="studio-project-grid">
+            <div className="studio-games-list">
               {projects.map((p) => (
-                <Link href={`/studio/${p.id}`} key={p.id}>
-                  <Gamepad2 size={22} />
-                  <h3>{p.document.title}</h3>
-                  <p>{p.document.description || 'Ready for your next idea.'}</p>
-                  <small>
-                    Revision {p.revision} ·{' '}
-                    {new Date(p.updatedAt).toLocaleDateString()}
-                  </small>
+                <Link
+                  href={`/studio/${p.id}`}
+                  key={p.id}
+                  className="studio-game-row"
+                >
+                  <span className="studio-game-icon" aria-hidden>
+                    <GameArtwork
+                      title={p.document.title}
+                      src={p.document.thumbnail}
+                    />
+                  </span>
+                  <span className="studio-game-copy">
+                    <strong>{p.document.title}</strong>
+                    <small>
+                      {p.document.description || 'Ready for your next idea.'}
+                    </small>
+                  </span>
+                  <ChevronRight
+                    size={16}
+                    className="studio-game-chevron"
+                    aria-hidden
+                  />
                 </Link>
               ))}
             </div>
           ) : (
-            <p>Your saved games will appear here.</p>
+            <p className="studio-games-empty">
+              Your saved games will appear here.
+            </p>
           )}
         </section>
       )}

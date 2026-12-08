@@ -39,19 +39,27 @@ export class ControlPlaneStack extends Stack {
         ARCADE_STUDIO_TABLE: props.table.tableName,
         ARCADE_RECORDINGS_BUCKET: props.recordingsBucket.bucketName,
         COMMONS_IDENTITY_ISSUER: 'https://auth.agentcommons.io/api/auth',
+        // Agent Commons agents build games in the creator's own Studio.
+        ARCADE_COMMONS_DELEGATES:
+          'svc_agent_commons,cc_RBRUmRW_xuLlvomCG-G8rviasnt2jyAJ',
         ARCADE_REALTIME_CONTROL_URL: props.realtimeControlUrl,
         ARCADE_PUBLIC_BASE_URL: 'https://arcade.agentcommons.io/api/arcade',
       },
       handler: 'handler',
       memorySize: 512,
       runtime: lambda.Runtime.NODEJS_22_X,
-      timeout: Duration.seconds(600),
+      // Copilot workers run here too. Long builds hand off to a new worker
+      // before this limit, so it bounds one leg of a build, not the build.
+      timeout: Duration.seconds(900),
       tracing: lambda.Tracing.ACTIVE,
       bundling: {
         minify: true,
         sourceMap: true,
       },
     })
+    // A retried worker would start the creator's build over from the first
+    // message. Hand-offs queue their successor explicitly instead.
+    handler.configureAsyncInvoke({ retryAttempts: 0 })
 
     props.table.grantReadWriteData(handler)
     props.recordingsBucket.grantReadWrite(handler)

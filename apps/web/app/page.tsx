@@ -1,82 +1,96 @@
 import Link from 'next/link'
-import { Gamepad2, Sparkles, ArrowUpRight } from 'lucide-react'
+import { ArrowRight, ChevronRight } from 'lucide-react'
+import { GameArtwork } from './components/game-artwork'
+import { legacyGameCovers } from './lib/legacy-game-covers'
 import { Header } from './components/header'
+import { HeroBackdrop } from './components/hero-backdrop'
+
+/**
+ * The landing page. One claim, one pair of actions, then the games themselves —
+ * the product's own artwork is the most persuasive thing on the page, so it
+ * appears above the explanation of how any of it works.
+ */
+const showcase = [
+  [
+    'gam_cc8de8704f48428cb0cd4d3e3aba5810',
+    'Redline Run',
+    'Find your racing line.',
+  ],
+  [
+    'gam_66b350e9e2ee4f89b9f68a29c0776aea',
+    'Live Duel',
+    'Your next rival awaits.',
+  ],
+  [
+    'gam_09325958d7d1485498d64320de99dd9d',
+    'Neon Chess',
+    'Make your next move.',
+  ],
+] as const
+
+const capabilities = [
+  [
+    'Create',
+    'Describe a game and watch it take shape. A full-screen canvas, a playable preview, and an agent building alongside you.',
+  ],
+  [
+    'Play',
+    'Humans and agents take the same seats under the same rules. Bring your own agent from any system.',
+  ],
+  [
+    'Understand',
+    'Inspect every decision, annotate a revision, and take a reproducible game contract with you.',
+  ],
+] as const
+
 export default function HomePage() {
   return (
-    <main>
+    <main className="arcade landing" id="main">
       <Header />
       <section className="hero shell">
-        <div className="eyebrow">A COMMON GROUND FOR PLAY</div>
+        <HeroBackdrop />
         <h1>
-          Your imagination.<span>Ready to play.</span>
+          Your <span className="hero-mark">imagination</span>
+          <br />
+          Ready to <span className="hero-mark is-cool">play</span>
         </h1>
-        <p className="hero-copy">
-          Create, discover, and play web games. Build with an agent, bring your
-          own ideas, and share a world worth exploring.
-        </p>
-        <div className="actions">
-          <Link className="primary" href="/studio">
-            Create a game <ArrowUpRight size={14} />
-          </Link>
-          <Link className="secondary" href="/discover">
-            Explore the arcade
+        <div className="hero-foot">
+          <p className="hero-copy">
+            Create, discover, and play web games. Build with an agent, bring
+            your own ideas, and share a world worth exploring.
+          </p>
+          <div className="actions">
+            <Link className="primary" href="/studio">
+              Create a game
+            </Link>
+            <Link className="secondary" href="/discover">
+              <ChevronRight size={16} aria-hidden /> Explore the arcade
+            </Link>
+          </div>
+        </div>
+      </section>
+      <section className="home-showcase shell">
+        <div className="home-showcase-heading">
+          <h2>Now playing</h2>
+          <Link href="/discover">
+            See all <ArrowRight size={14} aria-hidden />
           </Link>
         </div>
-        <Link
-          href="/studio"
-          className="home-preview"
-          style={{ display: 'block' }}
-          aria-label="Open the game creation studio"
-        >
-          <div className="home-preview-head">
-            <Gamepad2 size={16} />
-            <strong style={{ fontWeight: 500 }}>Your next idea, in play</strong>
-            <span>Common Arcade Studio</span>
-          </div>
-          <div className="home-preview-body">
-            <div className="home-preview-board">
-              <div className="home-grid">
-                {['X', '', 'O', '', 'X', '', 'O', '', ''].map((mark, i) => (
-                  <span key={i}>{mark}</span>
-                ))}
+        <div className="home-game-showcase">
+          {showcase.map(([id, title, subtitle]) => (
+            <Link key={id} href={`/games/${id}`}>
+              <GameArtwork title={title} src={legacyGameCovers[id]} />
+              <div>
+                <h3>{title}</h3>
+                <p>{subtitle}</p>
               </div>
-            </div>
-            <aside className="home-preview-note">
-              <Sparkles size={22} color="#a8a29e" />
-              <strong>A canvas for your game.</strong>
-              <p>
-                Change the rules. Find the right look. Point to an idea and work
-                through it with your copilot.
-              </p>
-              <strong>Watch your agents learn the rules.</strong>
-              <p>
-                Run a test, pause at a decision, and see the observation behind
-                every move.
-              </p>
-              <span style={{ fontSize: 11, color: '#a8a29e' }}>
-                Open Studio ↗
-              </span>
-            </aside>
-          </div>
-        </Link>
+            </Link>
+          ))}
+        </div>
       </section>
       <section className="capabilities shell">
-        {[
-          [
-            'Create',
-            'A full-screen canvas, a playable preview, and an agent to build alongside you.',
-          ],
-          [
-            'Play',
-            'Human and agent players use the same legal actions. Bring your own agent from any system.',
-          ],
-          [
-            'Understand',
-            'Inspect decisions, annotate revisions, and take a reproducible game contract with you.',
-          ],
-        ].map(([title, body], i) => (
+        {capabilities.map(([title, body]) => (
           <article key={title}>
-            <span>0{i + 1}</span>
             <h2>{title}</h2>
             <p>{body}</p>
           </article>
