@@ -1,5 +1,10 @@
 'use client'
-import type { GameAttachment } from '../../lib/game-assets'
+import type {
+  GameAttachment,
+  GameAsset,
+  GameAssetRole,
+} from '../../lib/game-assets'
+import { uploadGameAssets } from '../../lib/asset-upload'
 import { useProjectAssets } from './use-project-assets'
 import {
   StudioProjectFiles,
@@ -1296,13 +1301,15 @@ export function GameStudio({
       message: string,
       attachments: GameAttachment[] = [],
       model?: { provider: string; modelId: string },
+      assetOnly = false,
     ) => {
       if (project && project.id !== projectId) return
       activeCopilotRun.current?.abort()
       const controller = new AbortController()
       activeCopilotRun.current = controller
       const isCurrent = () => !controller.signal.aborted
-      return task(
+      let completedProjectId: string | undefined
+      await task(
         'copilot',
         async () => {
           const p =
@@ -1319,7 +1326,7 @@ export function GameStudio({
               model,
               sessionId: copilot.sessionId || undefined,
               approvalMode: copilot.approvalMode,
-              computerEnabled: copilot.computerEnabled,
+              computerEnabled: assetOnly ? false : copilot.computerEnabled,
             },
             {
               signal: controller.signal,
@@ -1349,7 +1356,7 @@ export function GameStudio({
             currentDraft.current.document !== document ||
             currentDraft.current.source !== source
           setProject(latest)
-          if (!changedLocally) {
+          if (!changedLocally && (!assetOnly || latest.revision > p.revision)) {
             setDocument(latest.document)
             setSource(JSON.stringify(latest.document, null, 2))
           }
@@ -1369,18 +1376,23 @@ export function GameStudio({
           ])
           setCopilotActivity([])
           setSelectedAssetId('')
-          setView('preview')
-          setPreviewKey((key) => key + 1)
+          setView(assetOnly ? 'assets' : 'preview')
+          if (!assetOnly || latest.revision > p.revision)
+            setPreviewKey((key) => key + 1)
           setNotice(
             changedLocally
               ? `Copilot saved revision ${latest.revision}. Your unsaved local edits have been kept; review them before saving.`
               : latest.revision > p.revision
                 ? `Copilot saved revision ${latest.revision}.`
-                : 'Copilot finished.',
+                : assetOnly
+                  ? 'Image request finished.'
+                  : 'Copilot finished.',
           )
+          completedProjectId = p.id
         },
         isCurrent,
       )
+      return completedProjectId
     },
     [
       projectId,
@@ -1394,6 +1406,75 @@ export function GameStudio({
       copilot.computerEnabled,
     ],
   )
+  async function uploadAssets(files: File[]) {
+    if (busy || !canEdit || !user)
+      throw new Error('Wait for the current task to finish.')
+    setBusy('upload assets')
+    try {
+      const p = project ?? (await save())
+      await uploadGameAssets(p.id, files, (asset) =>
+        projectAssets.add(p.id, asset),
+      )
+    } finally {
+      setPublicationRefresh((value) => value + 1)
+      setBusy('')
+    }
+  }
+  async function generateAsset(
+    description: string,
+    role: GameAssetRole,
+  ): Promise<'created' | 'pending'> {
+    if (
+      busy ||
+      !user ||
+      !canEdit ||
+      !copilotId ||
+      copilot.loading ||
+      copilot.error ||
+      copilot.approvalMode === 'read-only'
+    )
+      throw new Error('Image generation is not ready. Check Copilot settings.')
+    const before = new Set(projectAssets.assets.map((asset) => asset.id))
+    const previousChanges = new Set(copilot.changes.map((change) => change.id))
+    const message = `Create exactly one new ${role} image asset for this project using arcade_generate_asset, role ${role}, medium quality. Description: ${JSON.stringify(description)}. Read the project for context, reuse no asset as a reference unless requested, and stop after this single image. Save it to project assets. Do not change game code, generate extra images, run a game or playtest, publish, or use Agent Computer.`
+    if (copilot.approvalMode === 'manual') {
+      openChat()
+      showRightPanel(true)
+    }
+    const completed = await runCopilot(message, [], undefined, true)
+    if (!completed)
+      throw new Error(
+        'The image request could not finish. Check the conversation for details.',
+      )
+    if (copilot.approvalMode === 'manual') {
+      const { changes } = await arcade<{
+        changes: { id: string; tool: string; status: string }[]
+      }>(`projects/${completed}/copilot-changes`)
+      if (
+        changes.some(
+          (change) =>
+            !previousChanges.has(change.id) &&
+            change.tool === 'arcade_generate_asset' &&
+            change.status === 'pending',
+        )
+      )
+        return 'pending'
+      throw new Error(
+        'No image proposal was prepared. Check the conversation for details.',
+      )
+    }
+    const current = await arcade<{ assets: GameAsset[] }>(
+      `projects/${completed}/assets`,
+    )
+    const added = current.assets.filter((asset) => !before.has(asset.id))
+    if (!added.length) {
+      openChat()
+      showRightPanel(true)
+      throw new Error('No image was saved. Check the conversation for details.')
+    }
+    for (const asset of added) projectAssets.add(completed, asset)
+    return 'created'
+  }
   useEffect(() => {
     if (
       !pendingPrompt ||
@@ -2819,6 +2900,10 @@ export function GameStudio({
                         `projects/${projectId}`,
                       )
                       setProject(latest)
+                      if (latest.revision === project?.revision) {
+                        setNotice('Change saved.')
+                        return
+                      }
                       if (
                         currentDraft.current.document ===
                           approvalDraft.current.document &&
@@ -3472,6 +3557,23 @@ export function GameStudio({
             loading={projectAssets.loading}
             error={projectAssets.error}
             onOpen={selectWorkspaceView}
+            actions={
+              canEdit && user
+                ? {
+                    onUpload: uploadAssets,
+                    onGenerate: generateAsset,
+                    disabled: Boolean(busy),
+                    manualApproval: copilot.approvalMode === 'manual',
+                    generateDisabledReason:
+                      copilot.approvalMode === 'read-only'
+                        ? 'Enable edits in Copilot settings to generate images.'
+                        : copilot.error ||
+                          (!copilotId || copilot.loading
+                            ? 'Copilot is getting ready.'
+                            : ''),
+                  }
+                : undefined
+            }
           />
         )}
         {selectedAsset && (

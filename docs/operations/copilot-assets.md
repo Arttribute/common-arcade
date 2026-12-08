@@ -23,9 +23,16 @@ playtest. Collapsing chat preserves drafts and attachments. Browsing assets
 makes no generation calls. Editing an asset drafts a prompt; the normal
 approval and cost controls apply when sent.
 
-Attach PNG, JPEG, WebP, MP3, WAV or Ogg files in the composer and select their
-role. Choose **Reference only** for documents and material the game should not
-host. Uploads are limited to 4 MB each.
+Project assets has **Upload asset** and **Generate image** actions, including a
+drop zone. Uploads save directly to the project without a copilot turn. Image
+generation accepts a short description and a role, reuses the existing copilot
+job and its approval mode, and stays in the gallery. Manual image proposals show
+the description and a **Create image** action. Adding artwork does not restart
+the playable game or clear a chat draft.
+
+PNG, JPEG, WebP, MP3, WAV and Ogg uploads are limited to 4 MB each. Files can
+also be attached in the composer; choose **Reference only** there for documents
+and material the game should not host.
 
 When the request starts, Arcade authorizes the original Library file as the
 signed-in caller and copies game assets into its existing S3-compatible object
