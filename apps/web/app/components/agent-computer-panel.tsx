@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -204,7 +205,7 @@ function ComputerSurface({
 
   const api = useCallback(
     async (suffix = '', method = 'GET', body?: unknown) => {
-      const response = await fetch(
+      const response = await sessionFetch(
         `/api/agent-computer/agents/${encodeURIComponent(agentId)}/computer${suffix}`,
         {
           method,

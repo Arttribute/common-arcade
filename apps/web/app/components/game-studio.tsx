@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
 import type {
   GameAttachment,
   GameAsset,
@@ -525,6 +526,12 @@ export function GameStudio({
   const { zoom, zoomIn, zoomOut, resetZoom, viewportRef, frameStyle } =
     usePreviewZoom()
   const [user, setUser] = useState<{ id: string; name: string } | null>(null)
+  const [authRetry, setAuthRetry] = useState(0)
+  useEffect(() => {
+    const retry = () => setAuthRetry((value) => value + 1)
+    window.addEventListener(sessionRetryEvent, retry)
+    return () => window.removeEventListener(sessionRetryEvent, retry)
+  }, [])
   const [project, setProject] = useState<StudioProject>()
   const [publication, setPublication] = useState<{
     projectId: string
@@ -790,12 +797,12 @@ export function GameStudio({
   )
   useEffect(() => {
     let active = true
-    void fetch('/api/auth/session')
-      .then((r) => r.json())
-      .then(async (s) => {
+    void sessionFetch('/api/auth/session')
+      .then(async (response) => {
+        const s = await response.json()
         if (!active) return
-        setUser(s.user)
-        if (!s.user) return
+        if (response.ok || s.user) setUser(s.user ?? null)
+        if (!response.ok || !s.user || project?.id === projectId) return
         const [p, result] = await Promise.all([
           arcade<StudioProject>(`projects/${projectId}`),
           arcade<{ projects: StudioProject[] }>('projects'),
@@ -832,7 +839,7 @@ export function GameStudio({
     return () => {
       active = false
     }
-  }, [load, projectId])
+  }, [load, projectId, authRetry])
   useEffect(() => {
     setAgents(identity.agents)
     if (identity.copilotId)
@@ -1625,7 +1632,7 @@ export function GameStudio({
         ))}
         <div className="rail-account">
           <AccountMenu
-            user={user}
+            user={!user && identity.loading ? undefined : user}
             beforeSignOut={async () => {
               if (dirty) await save()
             }}

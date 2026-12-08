@@ -1,5 +1,6 @@
 import { EncryptJWT, jwtDecrypt } from 'jose'
 import { cookies } from 'next/headers'
+export { copilotCredentialLifetimeMs } from './auth-policy'
 
 export const sessionCookie = 'commons-arcade-session'
 export const cookieOptions = {
@@ -45,7 +46,41 @@ export async function unseal<T>(value: string): Promise<T> {
 }
 // Copilot keeps the submitted credential for its ten-minute worker lifetime.
 // Refresh before dispatch, while the encrypted browser session can renew it.
-export const copilotCredentialLifetimeMs = 11 * 60_000
+export class SessionUnavailable extends Error {
+  constructor(readonly user?: { id: string; name: string }) {
+    super(
+      'Commons is temporarily unavailable. Your login has been kept. Please retry shortly.',
+    )
+    this.name = 'SessionUnavailable'
+  }
+}
+class EndedGrant extends Error {}
+const renewals = new Map<string, Promise<ArcadeSession>>()
+
+async function renew(session: ArcadeSession) {
+  const key = session.refreshToken!
+  let pending = renewals.get(key)
+  if (!pending) {
+    pending = exchange(
+      new URLSearchParams({ grant_type: 'refresh_token', refresh_token: key }),
+    ).then((token) => ({
+      ...session,
+      accessToken: token.access_token,
+      refreshToken: token.refresh_token ?? session.refreshToken,
+      expiresAt: Date.now() + token.expires_in * 1000,
+    }))
+    renewals.set(key, pending)
+    // Browser coordination handles different serverless instances; this also
+    // coalesces overlapping requests within one instance. Never log this map.
+    void pending.then(
+      () => {
+        setTimeout(() => renewals.delete(key), 3000).unref?.()
+      },
+      () => renewals.delete(key),
+    )
+  }
+  return pending
+}
 
 export async function readSession(
   minimumLifetimeMs = 30_000,
@@ -53,31 +88,45 @@ export async function readSession(
   const jar = await cookies(),
     value = jar.get(sessionCookie)?.value
   if (!value) return null
+  let session: ArcadeSession
   try {
-    let session = await unseal<ArcadeSession>(value)
+    session = await unseal<ArcadeSession>(value)
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      [
+        'ERR_JWT_EXPIRED',
+        'ERR_JWE_INVALID',
+        'ERR_JWT_CLAIM_VALIDATION_FAILED',
+      ].includes(String(error.code))
+    )
+      return null
+    throw new SessionUnavailable()
+  }
+  if (
+    typeof session.id !== 'string' ||
+    typeof session.name !== 'string' ||
+    typeof session.accessToken !== 'string' ||
+    !Number.isFinite(session.expiresAt)
+  )
+    return null
+  try {
     if (session.expiresAt < Date.now() + minimumLifetimeMs) {
       if (!session.refreshToken) return null
-      const token = await exchange(
-        new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: session.refreshToken,
-        }),
-      )
-      session = {
-        ...session,
-        accessToken: token.access_token,
-        refreshToken: token.refresh_token ?? session.refreshToken,
-        expiresAt: Date.now() + token.expires_in * 1000,
-      }
+      session = await renew(session)
       jar.set(sessionCookie, await seal(session), {
         ...cookieOptions,
         maxAge: 7 * 86400,
       })
     }
-    if (session.expiresAt < Date.now() + minimumLifetimeMs) return null
+    if (session.expiresAt < Date.now() + minimumLifetimeMs)
+      throw new SessionUnavailable({ id: session.id, name: session.name })
     return session
-  } catch {
-    return null
+  } catch (error) {
+    if (error instanceof EndedGrant) return null
+    throw new SessionUnavailable({ id: session.id, name: session.name })
   }
 }
 export async function exchange(body: URLSearchParams): Promise<{
@@ -104,6 +153,16 @@ export async function exchange(body: URLSearchParams): Promise<{
     redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   })
-  if (!response.ok) throw new Error('Commons sign-in failed. Please try again.')
-  return response.json()
+  const result = await response.json()
+  if (!response.ok) {
+    if (result.error === 'invalid_grant') throw new EndedGrant()
+    throw new SessionUnavailable()
+  }
+  if (
+    typeof result.access_token !== 'string' ||
+    !Number.isFinite(result.expires_in) ||
+    result.expires_in <= 0
+  )
+    throw new SessionUnavailable()
+  return result
 }

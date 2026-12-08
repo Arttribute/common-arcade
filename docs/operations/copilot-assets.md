@@ -83,6 +83,17 @@ Configuration:
 Ordinary gameplay uses saved rules and assets and makes no model calls. Agent
 playtesting is a separate, explicit feature with its own usage.
 
+## Login continuity
+
+Keep `ARCADE_SESSION_SECRET` stable across deployments. Session refreshes are
+coordinated across browser tabs before API requests fan out, and overlapping
+refreshes within a server instance share one result. Credentials remain in the
+encrypted HttpOnly cookie, never in browser storage. Public media and discovery
+documents never read or renew an ambient session. Identity outages return a
+retryable state without clearing the cookie; only an expired/invalid session or
+confirmed ended grant clears it. Logout waits for any renewal before deleting
+the browser session. The client does not automatically replay API mutations.
+
 ## Rollout checks
 
 1. Deploy the Commons Image 2.6 catalog support before enabling new artwork.

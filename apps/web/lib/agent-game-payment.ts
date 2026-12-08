@@ -1,3 +1,4 @@
+import { sessionFetch } from './session-client'
 import { formatUnits } from 'viem'
 import {
   NETWORKS,
@@ -44,7 +45,7 @@ export async function agentWalletApi<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  const response = await fetch(`/api/agent-wallets/${path}`, {
+  const response = await sessionFetch(`/api/agent-wallets/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

@@ -1,3 +1,4 @@
+import { sessionFetch } from './session-client'
 import type { GameAttachment } from './game-assets'
 import { ControlClient } from '@common-arcade/control-client'
 import { errorMessage } from './error-message'
@@ -17,7 +18,7 @@ export async function arcade<T>(
   headers: Record<string, string> = {},
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(`/api/arcade/v1/${path}`, {
+  const response = await sessionFetch(`/api/arcade/v1/${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -116,7 +117,7 @@ export function browserControlClient() {
     baseUrl: 'https://arcade.invalid',
     fetch: (input, init) => {
       const url = new URL(String(input))
-      return fetch(`/api/arcade${url.pathname}${url.search}`, init)
+      return sessionFetch(`/api/arcade${url.pathname}${url.search}`, init)
     },
   })
 }

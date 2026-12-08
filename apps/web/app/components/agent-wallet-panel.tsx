@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 import { PaymentSummary } from './payment-disclosure'
 import './payments.css'
 import type { Observation } from '@common-arcade/protocol'
@@ -69,7 +70,7 @@ async function api<T>(
   body?: unknown,
   method = body === undefined ? 'GET' : 'POST',
 ): Promise<T> {
-  const response = await fetch(`/api/agent-wallets/${path}`, {
+  const response = await sessionFetch(`/api/agent-wallets/${path}`, {
     method,
     headers: { 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -185,7 +186,7 @@ export function AgentWalletPanel({
   }
   useEffect(() => {
     let cancelled = false
-    fetch('/api/auth/session')
+    sessionFetch('/api/auth/session')
       .then((r) => r.json())
       .then(async (session) => {
         if (cancelled) return
@@ -394,11 +395,14 @@ export function AgentWalletPanel({
       setNotice('Waiting for an available action.')
       return
     }
-    const response = await fetch('/api/arcade/v1/commons/live-decisions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agentId, observation }),
-    })
+    const response = await sessionFetch(
+      '/api/arcade/v1/commons/live-decisions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId, observation }),
+      },
+    )
     const decision = await response.json()
     if (!response.ok)
       throw new Error(decision.detail ?? 'Agent decision failed')

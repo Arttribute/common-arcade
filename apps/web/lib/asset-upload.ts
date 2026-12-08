@@ -1,3 +1,4 @@
+import { sessionFetch } from './session-client'
 import { arcade } from './api'
 import type { GameAsset } from './game-assets'
 
@@ -18,7 +19,7 @@ export async function uploadGameAssets(
         throw new Error('Files must be 4 MB or smaller.')
       const form = new FormData()
       form.append('files', file)
-      const response = await fetch('/api/files/upload', {
+      const response = await sessionFetch('/api/files/upload', {
         method: 'POST',
         body: form,
       })

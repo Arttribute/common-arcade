@@ -1,4 +1,5 @@
 'use client'
+import { sessionFetch } from '../../lib/session-client'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
@@ -75,8 +76,8 @@ export function SidebarRecents() {
     let active = true
     const refresh = async () => {
       try {
-        const session = await fetch('/api/auth/session').then((response) =>
-          response.json(),
+        const session = await sessionFetch('/api/auth/session').then(
+          (response) => response.json(),
         )
         if (!active) return
         if (!session.user) {
