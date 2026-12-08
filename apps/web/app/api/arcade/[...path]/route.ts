@@ -108,6 +108,12 @@ async function proxy(
         ...(assetRedirect
           ? { Location: response.headers.get('Location')! }
           : {}),
+        ...(assetContent
+          ? {
+              'Access-Control-Allow-Origin': '*',
+              'Cross-Origin-Resource-Policy': 'cross-origin',
+            }
+          : {}),
         'X-Content-Type-Options': 'nosniff',
       },
     })

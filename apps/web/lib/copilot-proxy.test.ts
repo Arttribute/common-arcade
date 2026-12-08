@@ -94,6 +94,7 @@ describe('public game asset delivery', () => {
       },
     )
     expect(response.status).toBe(302)
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
     expect(response.headers.get('Location')).toBe(
       'https://assets.example/signed-object',
     )
