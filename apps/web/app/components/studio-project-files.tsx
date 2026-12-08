@@ -1,17 +1,13 @@
 'use client'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   Code2,
-  Download,
   Gamepad2,
   ImageIcon,
   Images,
   Loader2,
   Music2,
-  Pencil,
   Search,
-  Trash2,
-  X,
 } from 'lucide-react'
 import type { GameAsset } from '../../lib/game-assets'
 
@@ -168,8 +164,8 @@ export function StudioAssetGallery({
     <section
       className="studio-asset-gallery"
       id="studio-surface-assets"
-      role="tabpanel"
-      aria-labelledby="studio-tab-assets"
+      role="region"
+      aria-label="Project assets"
     >
       <header>
         <Images size={19} />
@@ -212,176 +208,46 @@ export function StudioAssetGallery({
   )
 }
 
-export function StudioWorkspaceTabs({
-  selected,
-  assets,
-  opened,
-  test,
-  onSelect,
-  onClose,
-}: {
-  selected: string
-  assets: GameAsset[]
-  opened: string[]
-  test: boolean
-  onSelect: (id: string) => void
-  onClose: (id: string) => void
-}) {
-  const host = useRef<HTMLDivElement>(null)
-  const tabs = [
-    { id: 'game', name: 'Game', Icon: Gamepad2 },
-    {
-      id: 'assets',
-      name: `Assets${assets.length ? ` (${assets.length})` : ''}`,
-      Icon: Images,
-    },
-    { id: 'code', name: 'Source', Icon: Code2 },
-    ...(test ? [{ id: 'test', name: 'Test Arena', Icon: Gamepad2 }] : []),
-    ...opened.flatMap((id) => {
-      const asset = assets.find((a) => a.id === id)
-      return asset
-        ? [
-            {
-              id,
-              name: asset.name,
-              Icon: asset.mimeType.startsWith('audio/') ? Music2 : ImageIcon,
-            },
-          ]
-        : []
-    }),
-  ]
-  const close = (id: string) => {
-    onClose(id)
-    if (selected === id)
-      host.current?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus()
-  }
-  return (
-    <div
-      ref={host}
-      className="studio-workspace-tabs"
-      role="tablist"
-      aria-label="Project views"
-      onKeyDown={(e) => {
-        if (e.key === 'Delete' && opened.includes(selected)) {
-          e.preventDefault()
-          close(selected)
-          return
-        }
-        const buttons = Array.from(
-          host.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ||
-            [],
-        )
-        const current = buttons.findIndex((b) => b === document.activeElement)
-        let next = -1
-        if (e.key === 'ArrowRight') next = (current + 1) % buttons.length
-        if (e.key === 'ArrowLeft')
-          next = (current - 1 + buttons.length) % buttons.length
-        if (e.key === 'Home') next = 0
-        if (e.key === 'End') next = buttons.length - 1
-        if (next >= 0) {
-          e.preventDefault()
-          buttons[next]?.focus()
-          buttons[next]?.click()
-        }
-      }}
-    >
-      {tabs.map(({ id, name, Icon }) => (
-        <div
-          className={`studio-workspace-tab ${selected === id ? 'is-active' : ''}`}
-          key={id}
-          role="presentation"
-        >
-          <button
-            id={`studio-tab-${id}`}
-            role="tab"
-            aria-selected={selected === id}
-            aria-controls={`studio-surface-${id}`}
-            tabIndex={selected === id ? 0 : -1}
-            onClick={() => onSelect(id)}
-            title={name}
-          >
-            <Icon size={14} />
-            <span>{name}</span>
-          </button>
-          {opened.includes(id) && (
-            <button
-              type="button"
-              className="studio-close-asset"
-              aria-label={`Close ${name}`}
-              onClick={() => close(id)}
-              tabIndex={selected === id ? 0 : -1}
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
-      ))}
-    </div>
-  )
+export async function downloadGameAsset(asset: GameAsset) {
+  const response = await fetch(asset.url)
+  if (!response.ok) throw new Error('Download failed. Please try again.')
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = asset.name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function StudioAssetPreview({
   asset,
-  canEdit,
-  onRevise,
-  onRemove,
+  zoom = 1,
 }: {
   asset: GameAsset
-  canEdit: boolean
-  onRevise: () => void
-  onRemove: () => Promise<void>
+  zoom?: number
 }) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
-  const [removing, setRemoving] = useState(false)
-  async function download() {
-    try {
-      const r = await fetch(asset.url)
-      if (!r.ok) throw Error('Download failed. Please try again.')
-      const url = URL.createObjectURL(await r.blob())
-      const a = document.createElement('a')
-      a.href = url
-      a.download = asset.name
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Download failed.')
-    }
-  }
   return (
     <section
       className="studio-asset-stage"
-      role="tabpanel"
-      id={`studio-surface-${asset.id}`}
-      aria-labelledby={`studio-tab-${asset.id}`}
+      role="region"
+      aria-label={asset.name}
     >
-      <header className="studio-asset-chrome">
-        <span className="studio-asset-name">
-          {asset.mimeType.startsWith('audio/') ? (
-            <Music2 size={16} />
-          ) : (
-            <ImageIcon size={16} />
-          )}
-          <span>{asset.name}</span>
-        </span>
-        <div>
-          {canEdit && (
-            <button onClick={onRevise} title="Draft a change with your copilot">
-              <Pencil size={14} /> Edit with Copilot
-            </button>
-          )}
-          <button onClick={() => void download()}>
-            <Download size={14} /> Download
-          </button>
-        </div>
-      </header>
       {error && (
         <p className="studio-asset-error" role="alert">
           {error}
         </p>
       )}
-      <div className="studio-asset-media">
+      <div
+        className="studio-asset-media"
+        style={
+          zoom > 1
+            ? { alignItems: 'flex-start', justifyContent: 'flex-start' }
+            : undefined
+        }
+      >
         {asset.mimeType.startsWith('audio/') ? (
           <div className="studio-sound-preview">
             <Music2 size={42} strokeWidth={1.25} />
@@ -405,6 +271,11 @@ export function StudioAssetPreview({
               <img
                 src={asset.url}
                 alt={asset.name}
+                style={{
+                  visibility: loading ? 'hidden' : 'visible',
+                  transform: `scale(${zoom})`,
+                  transformOrigin: zoom > 1 ? 'top left' : 'center',
+                }}
                 onLoad={() => setLoading(false)}
                 onError={() => {
                   setLoading(false)
@@ -418,29 +289,6 @@ export function StudioAssetPreview({
           </>
         )}
       </div>
-      <footer>
-        <span>
-          {assetRoleName(asset)}
-          {asset.sizeBytes
-            ? ` · ${Math.ceil(asset.sizeBytes / 1024).toLocaleString()} KB`
-            : ''}
-        </span>
-        {canEdit && (
-          <button
-            disabled={removing}
-            title="Remove from future changes. Saved versions keep this asset."
-            onClick={() => {
-              setRemoving(true)
-              void onRemove()
-                .catch((e) => setError(e.message))
-                .finally(() => setRemoving(false))
-            }}
-          >
-            <Trash2 size={13} />
-            {removing ? 'Removing…' : 'Remove from project'}
-          </button>
-        )}
-      </footer>
     </section>
   )
 }

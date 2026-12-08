@@ -11,6 +11,7 @@ import './refresh.css'
 import './harmony.css'
 import './ui.css'
 import './studio-library.css'
+import './studio-floating.css'
 
 /* Space Grotesk is the shared brand face across Agent Commons; Geist Mono
  * carries metadata, identifiers and code. Both are exposed as custom

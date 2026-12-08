@@ -6,8 +6,11 @@ import {
   StudioAssetGallery,
   StudioAssetPreview,
   StudioProjectFiles,
-  StudioWorkspaceTabs,
 } from './studio-project-files'
+import {
+  StudioArtifactPicker,
+  StudioFloatingShell,
+} from './studio-floating-shell'
 import type { GameAsset } from '../../lib/game-assets'
 const assets: GameAsset[] = [
   {
@@ -69,46 +72,81 @@ describe('project file workspace', () => {
     expect(source).toHaveBeenCalledWith('rules.js')
     expect(fetch).not.toHaveBeenCalled()
   })
-  it('supports keyboard navigation and closing an asset while keeping the game pinned', async () => {
+  it('switches files through a collapsible picker and closes it with Escape', async () => {
     function Harness() {
-      const [selected, setSelected] = useState('game'),
-        [opened, setOpened] = useState(['pip', 'music'])
+      const [selected, setSelected] = useState('game')
       return (
-        <StudioWorkspaceTabs
-          selected={selected}
+        <StudioArtifactPicker
+          title="My game"
           assets={assets}
-          opened={opened}
-          test={false}
+          selected={selected}
           onSelect={setSelected}
-          onClose={(id) => {
-            setOpened((ids) => ids.filter((x) => x !== id))
-            setSelected('game')
-          }}
+          projectPicker={<span>Projects</span>}
+          canEdit={false}
+          onRemove={vi.fn()}
+          onDownload={vi.fn()}
         />
       )
     }
     await act(async () => root.render(<Harness />))
-    const first = host.querySelector<HTMLButtonElement>('[role="tab"]')!
-    first.focus()
+    const details = host.querySelector('details')!,
+      summary = host.querySelector('summary')!
+    await act(async () => summary.click())
+    expect(details.open).toBe(true)
     await act(async () =>
-      first.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
+      [...host.querySelectorAll('button')]
+        .find((b) => b.textContent === 'Pip.png')!
+        .click(),
+    )
+    expect(details.open).toBe(false)
+    expect(summary.textContent).toContain('Pip.png')
+    await act(async () => summary.click())
+    await act(async () =>
+      summary.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       ),
     )
-    expect(host.querySelector('[aria-selected="true"]')?.textContent).toBe(
-      'Theme.ogg',
+    expect(details.open).toBe(false)
+    expect(document.activeElement).toBe(summary)
+    expect(host.textContent).not.toContain('Remove from project')
+    expect(host.querySelector('[role="tablist"]')).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('keeps the composer draft mounted when chat expands and collapses', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
     )
-    await act(async () =>
-      document.activeElement!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }),
-      ),
-    )
-    expect(host.querySelector('[aria-selected="true"]')?.textContent).toBe(
-      'Game',
-    )
-    expect(host.querySelector('#studio-tab-music')).toBeNull()
-    expect(host.querySelector('#studio-tab-pip')).not.toBeNull()
-    expect(document.activeElement).toBe(first)
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <StudioFloatingShell
+          toolbar={<button onClick={() => setOpen(!open)}>Toggle chat</button>}
+          right={open ? <div>Conversation</div> : null}
+          dock={<input aria-label="Draft" defaultValue="" />}
+          chatOpen={open}
+          chatDocked
+          onChat={vi.fn()}
+        >
+          <div>Game</div>
+        </StudioFloatingShell>
+      )
+    }
+    await act(async () => root.render(<Harness />))
+    const input = host.querySelector('input')!
+    input.value = 'Keep this draft'
+    const toggle = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Toggle chat',
+    )!
+    await act(async () => toggle.click())
+    expect(host.querySelector('input')).toBe(input)
+    expect(input.value).toBe('Keep this draft')
+    await act(async () => toggle.click())
+    expect(host.querySelector('input')).toBe(input)
+    expect(host.querySelector('[data-chat-open="false"]')).not.toBeNull()
     expect(fetch).not.toHaveBeenCalled()
   })
   it('shows all project assets together and opens the selected one without generation', async () => {
@@ -132,41 +170,11 @@ describe('project file workspace', () => {
     expect(open).toHaveBeenCalledWith('music')
     expect(fetch).not.toHaveBeenCalled()
   })
-  it('opens sound without autoplay and only offers editing to project editors', async () => {
-    const revise = vi.fn(),
-      remove = vi.fn(async () => {})
+  it('opens sound without autoplay or an AI call', async () => {
     await act(async () =>
-      root.render(
-        <StudioAssetPreview
-          asset={assets[1]!}
-          canEdit={false}
-          onRevise={revise}
-          onRemove={remove}
-        />,
-      ),
+      root.render(<StudioAssetPreview asset={assets[1]!} />),
     )
     expect(host.querySelector('audio')?.autoplay).toBe(false)
-    expect(host.textContent).not.toContain('Edit with Copilot')
-    expect(host.textContent).not.toContain('Remove from project')
-    expect(fetch).not.toHaveBeenCalled()
-    await act(async () =>
-      root.render(
-        <StudioAssetPreview
-          asset={assets[0]!}
-          canEdit
-          onRevise={revise}
-          onRemove={remove}
-        />,
-      ),
-    )
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>(
-          'button[title="Draft a change with your copilot"]',
-        )!
-        .click(),
-    )
-    expect(revise).toHaveBeenCalledTimes(1)
     expect(fetch).not.toHaveBeenCalled()
   })
 })

@@ -135,62 +135,6 @@
   min-width: 0;
   object-fit: contain;
 }
-.studio-workspace-tabs {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding: 4px;
-}
-.studio-workspace-tab {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  color: var(--ink-muted);
-}
-.studio-workspace-tab.is-active {
-  background: var(--paper);
-  border-color: var(--line);
-  color: var(--ink);
-  box-shadow: 0 2px 6px #00000005;
-}
-.arcade .studio-workspace-tab button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 31px;
-  min-height: 31px;
-  padding: 0 9px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-}
-.studio-workspace-tab button span {
-  max-width: 136px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.arcade .studio-workspace-tab .studio-close-asset {
-  padding: 0 6px;
-  margin-right: 3px;
-  height: 24px;
-  min-height: 24px;
-}
-.arcade .studio-workspace-tab .studio-close-asset:hover {
-  background: var(--sunken);
-}
-.arcade.studio-workspace .studio-stage-toolbar {
-  min-width: 0;
-  gap: 8px;
-  padding: 10px 16px;
-}
 .studio-source-panel {
   display: flex;
   min-height: 0;
@@ -433,9 +377,6 @@
 @media (max-width: 650px) {
   .arcade.studio-workspace .studio-stage-toolbar {
     padding: 8px;
-  }
-  .studio-workspace-tab button span {
-    max-width: 90px;
   }
   .studio-asset-gallery {
     padding: 14px;
