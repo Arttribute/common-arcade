@@ -21,6 +21,9 @@ async function proxy(
       { status: 403 },
     )
   const path = (await context.params).path.map(encodeURIComponent).join('/')
+  const assetContent =
+    request.method === 'GET' &&
+    /^v1\/studio\/assets\/ast_[a-f0-9]{32}\/content$/.test(path)
   const startsCopilot =
     request.method === 'POST' && /^v1\/projects\/[^/]+\/copilot$/.test(path)
   const session = request.headers.get('authorization')
@@ -70,13 +73,17 @@ async function proxy(
         headers,
         body,
         cache: 'no-store',
-        redirect: 'error',
+        redirect: assetContent ? 'manual' : 'error',
         signal: AbortSignal.timeout(110_000),
       },
     )
     let responseBody: BodyInit | null = response.body
     let contentType = response.headers.get('Content-Type') ?? 'application/json'
-    if (!response.ok) {
+    const assetRedirect =
+      assetContent &&
+      response.status === 302 &&
+      response.headers.has('Location')
+    if (!response.ok && !assetRedirect) {
       // A proxy may label an HTML outage page as JSON. Validate the body too.
       const text = await response.text()
       try {
@@ -94,7 +101,20 @@ async function proxy(
       status: response.status,
       headers: {
         'Content-Type': contentType,
-        'Cache-Control': 'no-store',
+        'Cache-Control':
+          assetContent && (response.ok || assetRedirect)
+            ? response.headers.get('Cache-Control') || 'public, max-age=300'
+            : 'no-store',
+        ...(assetRedirect
+          ? { Location: response.headers.get('Location')! }
+          : {}),
+        ...(assetContent
+          ? {
+              'Access-Control-Allow-Origin': '*',
+              'Cross-Origin-Resource-Policy': 'cross-origin',
+            }
+          : {}),
+        'X-Content-Type-Options': 'nosniff',
       },
     })
     // An old or revoked Commons token must not poison every Arcade page. The

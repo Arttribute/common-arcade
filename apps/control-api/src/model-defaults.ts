@@ -2,6 +2,6 @@
 export function defaultArcadeModel() {
   return {
     provider: process.env.ARCADE_AGENT_MODEL_PROVIDER ?? 'openai',
-    modelId: process.env.ARCADE_AGENT_MODEL_ID ?? 'gpt-5.5',
+    modelId: process.env.ARCADE_AGENT_MODEL_ID ?? 'gpt-6.2-sol',
   }
 }

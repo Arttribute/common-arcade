@@ -1,4 +1,5 @@
 'use client'
+import type { GameAttachment } from '../../lib/game-assets'
 import { Header } from './header'
 import { PageHeader } from './page-header'
 import { GameArtwork } from './game-artwork'
@@ -34,7 +35,7 @@ export function StudioHome() {
         .catch((e) => setError(e.message))
   }, [identity.user])
   async function create(
-    attachments: { fileId: string }[],
+    attachments: GameAttachment[],
     generate = true,
     model?: { provider: string; modelId: string },
   ) {

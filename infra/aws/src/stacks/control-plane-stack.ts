@@ -34,6 +34,8 @@ export class ControlPlaneStack extends Stack {
       ),
       environment: {
         ARCADE_ENV: props.stage,
+        ARCADE_AGENT_MODEL_PROVIDER: 'openai',
+        ARCADE_AGENT_MODEL_ID: 'gpt-6.2-sol',
         ARCADE_CORS_ORIGINS:
           'https://arcade.agentcommons.io,https://common-arcade.vercel.app',
         ARCADE_STUDIO_TABLE: props.table.tableName,
@@ -43,7 +45,6 @@ export class ControlPlaneStack extends Stack {
         ARCADE_COMMONS_DELEGATES:
           'svc_agent_commons,cc_RBRUmRW_xuLlvomCG-G8rviasnt2jyAJ',
         ARCADE_REALTIME_CONTROL_URL: props.realtimeControlUrl,
-        ARCADE_PUBLIC_BASE_URL: 'https://arcade.agentcommons.io/api/arcade',
       },
       handler: 'handler',
       memorySize: 512,
@@ -89,6 +90,14 @@ export class ControlPlaneStack extends Stack {
       apiName: `common-arcade-control-${props.stage}`,
       createDefaultStage: true,
     })
+    // Staging assets must stay in staging's store and API. The development
+    // stack serves the public Arcade domain during the bootstrap period.
+    handler.addEnvironment(
+      'ARCADE_PUBLIC_BASE_URL',
+      props.stage === 'staging'
+        ? api.apiEndpoint
+        : 'https://arcade.agentcommons.io/api/arcade',
+    )
     api.addRoutes({
       path: '/{proxy+}',
       methods: [apigateway.HttpMethod.ANY],

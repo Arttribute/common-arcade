@@ -1,3 +1,4 @@
+import type { GameAttachment } from './game-assets'
 import { ControlClient } from '@common-arcade/control-client'
 import { errorMessage } from './error-message'
 export class ArcadeApiError extends Error {
@@ -67,7 +68,7 @@ export async function arcadeCopilot(
     sessionId?: string
     approvalMode?: 'manual' | 'automatic' | 'read-only'
     computerEnabled?: boolean
-    attachments?: { fileId: string }[]
+    attachments?: GameAttachment[]
     model?: { provider: string; modelId: string }
   },
   options: {
