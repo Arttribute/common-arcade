@@ -5,6 +5,7 @@ import {
   ComposerTextArea,
   type ComposerAttachment,
 } from '@agent-commons/ui'
+import type { GameAssetRole } from '../../lib/game-assets'
 import {
   Plus as PlusIcon,
   ArrowUp as ArrowUpIcon,
@@ -101,6 +102,7 @@ export function ChatComposer({
   attachments = [],
   onFiles,
   onRemoveAttachment,
+  onAttachmentRoleChange,
   context,
   footer,
 }: {
@@ -114,9 +116,17 @@ export function ChatComposer({
   models?: readonly { id: string; name: string }[]
   modelId?: string
   onModelChange?: (id: string) => void
-  attachments?: readonly ComposerAttachment[]
+  attachments?: readonly (ComposerAttachment & {
+    previewUrl?: string
+    assetRole?: GameAssetRole | 'reference'
+    assetKind?: 'image' | 'audio'
+  })[]
   onFiles?: (files: File[]) => void
   onRemoveAttachment?: (id: string) => void
+  onAttachmentRoleChange?: (
+    id: string,
+    role: GameAssetRole | 'reference',
+  ) => void
   context?: ReactNode
   footer?: ReactNode
 }) {
@@ -154,6 +164,12 @@ export function ChatComposer({
               <span className="ac-attachment-icon">
                 {a.status === 'uploading' ? (
                   <SpinnerIcon size={14} className="ac-spin" />
+                ) : a.previewUrl ? (
+                  <img
+                    src={a.previewUrl}
+                    alt={a.name}
+                    style={{ width: 28, height: 28, objectFit: 'contain' }}
+                  />
                 ) : (
                   <FileIcon size={14} />
                 )}
@@ -168,6 +184,46 @@ export function ChatComposer({
                       : 'Attached'}
                 </span>
               </span>
+              {onAttachmentRoleChange && a.assetRole && (
+                <select
+                  aria-label={`Use ${a.name} as`}
+                  title="Game assets become available through the game. References stay in your chat."
+                  value={a.assetRole}
+                  onChange={(e) =>
+                    onAttachmentRoleChange(
+                      a.id,
+                      e.target.value as GameAssetRole | 'reference',
+                    )
+                  }
+                  style={{
+                    maxWidth: 112,
+                    font: 'inherit',
+                    border: 0,
+                    background: 'transparent',
+                  }}
+                >
+                  {(a.assetKind === 'audio'
+                    ? ['sound', 'reference']
+                    : a.assetKind === 'image'
+                      ? [
+                          'character',
+                          'background',
+                          'sprite-sheet',
+                          'other',
+                          'reference',
+                        ]
+                      : ['reference']
+                  ).map((role) => (
+                    <option key={role} value={role}>
+                      {role === 'reference'
+                        ? 'Reference only'
+                        : role === 'sprite-sheet'
+                          ? 'Sprite sheet'
+                          : role[0]!.toUpperCase() + role.slice(1)}
+                    </option>
+                  ))}
+                </select>
+              )}
               {onRemoveAttachment && (
                 <button
                   type="button"

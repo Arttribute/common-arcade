@@ -1,0 +1,72 @@
+# Copilot models and game assets
+
+Studio uses GPT-6.2 Sol for new agents and runs without an explicit model
+selection. The model picker retains Astra and other configured models.
+`ARCADE_AGENT_MODEL_PROVIDER` and `ARCADE_AGENT_MODEL_ID` override the default.
+The picker obtains the effective default from the control API.
+
+## Uploaded assets
+
+Attach PNG, JPEG, WebP, MP3, WAV or Ogg files in the composer and select their
+role. Choose **Reference only** for documents and material the game should not
+host. Uploads are limited to 4 MB each.
+
+When the request starts, Arcade authorizes the original Library file as the
+signed-in caller and copies game assets into its existing S3-compatible object
+store. Content is deduplicated per owner. Project membership determines who
+can list, attach or remove assets. Source bytes and signed Library URLs are
+never inserted into model context or game source.
+
+The Project panel lists active assets. Copilot reads their exact stable URLs;
+game proposals and writes must reference them in HTML, JavaScript or CSS.
+Published games use those same URLs. Opaque asset URLs are playable resources,
+so use Reference only for private chat material. Removing an asset from a
+project preserves immutable bytes used by earlier revisions and releases.
+
+Images and sounds are delivered directly by object storage through short-lived
+signed redirects. The stable Arcade URL is cached for five minutes, shorter
+than the signed URL lifetime. Actual object responses can be cached immutably.
+This avoids proxying media bodies through Lambda and Vercel. Set
+`ARCADE_ASSETS_BUCKET` to use a separate bucket; otherwise Arcade uses its
+existing recordings bucket and permissions.
+
+## Generated artwork and costs
+
+The scoped `arcade_generate_asset` tool uses GPT Image 2.6 Sunburst, medium
+quality, one image per call. Characters and sprite sheets request transparent
+PNG. It can transform project images using their authorized Library originals.
+Pass `replaceAssetId` for a replacement; the original remains in revision
+history and stops being required in future source.
+
+The native manual/read-only/automatic modes also govern image generation.
+Manual mode creates a proposal before buying artwork. Read-only mode cannot
+generate artwork. The copilot instructions reserve generation for requested
+new artwork or image edits and reuse existing assets for gameplay changes.
+
+Each build has a persisted generation counter and an estimated provider-cost
+budget. Defaults are two images and $0.25. Requests are quoted before creation;
+missing prices fail closed. Creation POSTs are never automatically replayed
+after an uncertain response. Completed identical operations reuse the saved
+result. Actual usage is settled by the existing Commons media billing service;
+the estimated budget is not a hard limit on the final provider charge or on
+text-model usage.
+
+Configuration:
+
+- `ARCADE_IMAGE_MODEL_KEY`, default `openai:image:gpt-image-2.6-sunburst`.
+- `ARCADE_MAX_IMAGES_PER_BUILD`, default `2`, maximum `4`.
+- `ARCADE_IMAGE_BUDGET_USD`, default `0.25`, estimated provider image cost.
+
+Ordinary gameplay uses saved rules and assets and makes no model calls. Agent
+playtesting is a separate, explicit feature with its own usage.
+
+## Rollout checks
+
+1. Deploy the Commons Image 2.6 catalog support before enabling new artwork.
+2. Verify the effective Studio default and an actual Sol copilot turn.
+3. Upload original artwork, choose a game role, build and inspect both source
+   and the rendered result. Reopen and revise it without losing the asset.
+4. Generate one medium-quality image and verify its exact model, saved asset,
+   Library provenance and billed usage. Verify the quote and per-build caps.
+5. Check a published free game from a signed-out second browser. Verify old
+   releases still load their assets after a project removes one.

@@ -34,6 +34,8 @@ export class ControlPlaneStack extends Stack {
       ),
       environment: {
         ARCADE_ENV: props.stage,
+        ARCADE_AGENT_MODEL_PROVIDER: 'openai',
+        ARCADE_AGENT_MODEL_ID: 'gpt-6.2-sol',
         ARCADE_CORS_ORIGINS:
           'https://arcade.agentcommons.io,https://common-arcade.vercel.app',
         ARCADE_STUDIO_TABLE: props.table.tableName,

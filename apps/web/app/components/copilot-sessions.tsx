@@ -403,9 +403,19 @@ export function CopilotReview({
             <summary>
               {change.tool === 'arcade_publish_game'
                 ? 'Review publication'
-                : 'Review proposed change'}{' '}
+                : change.tool === 'arcade_generate_asset'
+                  ? 'Review artwork generation'
+                  : 'Review proposed change'}{' '}
               · revision {change.baseRevision}
             </summary>
+            {change.tool === 'arcade_generate_asset' && (
+              <p className="studio-help">
+                Creates one image using credits. Medium quality is the default.
+                Image generation is limited to two images and $0.25 estimated
+                provider cost per build unless the deployment is configured
+                otherwise. Final charges use reported usage.
+              </p>
+            )}
             <pre>{JSON.stringify(change.args, null, 2)}</pre>
             {change.status === 'failed' && (
               <p role="alert" className="error-text">
