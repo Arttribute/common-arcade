@@ -124,6 +124,7 @@ export function ArcadeComposer({
   onAgentChange,
   busy,
   context,
+  placeholder,
 }: {
   value: string
   onChange: (value: string) => void
@@ -135,6 +136,7 @@ export function ArcadeComposer({
   onAgentChange: (id: string) => void
   busy?: boolean
   context?: ReactNode
+  placeholder?: string
 }) {
   const [attachments, setAttachments] = useState<
     (ComposerAttachment & {
@@ -253,7 +255,7 @@ export function ArcadeComposer({
         disabled={!identity.user || !identity.copilotId}
         placeholder={
           identity.user
-            ? 'Describe a game, an idea, or a change…'
+            ? placeholder || 'Describe a game, an idea, or a change…'
             : 'Sign in to create with your Commons agents'
         }
         agentPicker={

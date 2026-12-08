@@ -1,6 +1,11 @@
 'use client'
 import type { GameAttachment } from '../../lib/game-assets'
-import { GameAssets } from './game-assets'
+import { useProjectAssets } from './use-project-assets'
+import {
+  StudioProjectFiles,
+  StudioAssetGallery,
+  StudioAssetPreview,
+} from './studio-project-files'
 import { AgentSelect, type SelectableAgent } from './agent-select'
 import { CreatorEconomySettings } from './creator-economy-settings'
 import { AccountMenu } from './account-menu'
@@ -22,7 +27,13 @@ import { SwitchField } from './ui/switch'
 import { CheckboxField } from './ui/checkbox'
 import { Field, Input, Textarea } from './ui/field'
 import { Select, SelectOption } from './ui/select'
-import { Tab, Tabs } from './ui/tabs'
+import {
+  StudioFloatingShell,
+  StudioChromeGroup,
+  StudioFloatingPanel,
+  StudioArtifactPicker,
+} from './studio-floating-shell'
+import { downloadGameAsset } from './studio-project-files'
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
@@ -46,6 +57,9 @@ import {
   Film,
   Gamepad2,
   Loader2,
+  History,
+  MoreHorizontal,
+  Layers3,
   MapPin,
   Maximize2,
   MessageSquare,
@@ -71,7 +85,6 @@ import {
 } from 'lucide-react'
 import {
   AnnotationLayer,
-  CanvasShell,
   CommonsButton as Button,
   CompiledArtifactFrame,
   type AnnotationGeometry,
@@ -284,7 +297,7 @@ export function GameStudio({
   const [frameDecisions, setFrameDecisions] = useState(0)
   const [logsOpen, setLogsOpen] = useState(true)
   const [logsExpanded, setLogsExpanded] = useState(false)
-  const [workspaceGroup, setWorkspaceGroup] = useState('project')
+  const [workspaceGroup, setWorkspaceGroup] = useState('files')
   const [browserAction, setBrowserAction] = useState<{
     seat: string
     action: string
@@ -527,10 +540,28 @@ export function GameStudio({
   const currentDraft = useRef({ document, source })
   currentDraft.current = { document, source }
   const approvalDraft = useRef(currentDraft.current)
-  const [view, setView] = useState<'preview' | 'code' | 'test'>('preview')
-  const [right, setRight] = useState<
-    'copilot' | 'sessions' | 'notes' | 'history' | 'settings'
-  >('copilot')
+  const [view, setView] = useState<'preview' | 'code' | 'test' | 'assets'>(
+    'preview',
+  )
+  const [selectedAssetId, setSelectedAssetId] = useState('')
+  const [selectedSourceFile, setSelectedSourceFile] = useState('')
+  const projectAssets = useProjectAssets(
+    project?.id,
+    project?.revision,
+    publicationRefresh,
+  )
+  const selectedAsset = projectAssets.assets.find(
+    (asset) => asset.id === selectedAssetId,
+  )
+  useEffect(() => {
+    if (projectAssets.loading) return
+    if (
+      selectedAssetId &&
+      !projectAssets.assets.some((asset) => asset.id === selectedAssetId)
+    )
+      setSelectedAssetId('')
+  }, [projectAssets.assets, projectAssets.loading, selectedAssetId])
+  const [right, setRight] = useState<'copilot' | 'sessions'>('copilot')
   const [elapsed, setElapsed] = useState(0)
   const [pendingPrompt, setPendingPrompt] = useState('')
   const pendingContext = useRef<{
@@ -538,14 +569,20 @@ export function GameStudio({
     attachments?: GameAttachment[]
     model?: { provider: string; modelId: string }
   }>({})
-  const [leftOpen, setLeftOpen] = useState(true),
-    [rightOpen, setRightOpen] = useState(true)
+  const [leftOpen, setLeftOpen] = useState(false),
+    [rightOpen, setRightOpen] = useState(false)
+  const [chatDocked, setChatDocked] = useState(true)
+  const [toolPanel, setToolPanel] = useState<
+    'notes' | 'history' | 'settings' | null
+  >(null)
+  const [assetZoom, setAssetZoom] = useState(1)
   useEffect(() => {
     const mobile = window.matchMedia('(max-width: 850px)')
     const collapse = () => {
       if (mobile.matches) {
         setLeftOpen(false)
         setRightOpen(false)
+        setChatDocked(false)
       }
     }
     collapse()
@@ -554,13 +591,17 @@ export function GameStudio({
   }, [])
   function showLeftPanel(open: boolean) {
     setLeftOpen(open)
+    if (open) setToolPanel(null)
     if (open && window.matchMedia('(max-width: 850px)').matches)
       setRightOpen(false)
   }
   function showRightPanel(open: boolean) {
     setRightOpen(open)
-    if (open && window.matchMedia('(max-width: 850px)').matches)
+    setChatDocked(!open)
+    if (open && window.matchMedia('(max-width: 850px)').matches) {
       setLeftOpen(false)
+      setToolPanel(null)
+    }
   }
 
   const [tool, setTool] = useState<'select' | 'point' | 'region'>('select')
@@ -735,6 +776,9 @@ export function GameStudio({
       setBusy('')
       setElapsed(0)
       setDraft(undefined)
+      setView('preview')
+      setSelectedAssetId('')
+      setSelectedSourceFile('')
       window.history.replaceState(null, '', `/studio/${p.id}`)
     },
     [defaultBrowserControllers],
@@ -1324,6 +1368,7 @@ export function GameStudio({
             },
           ])
           setCopilotActivity([])
+          setSelectedAssetId('')
           setView('preview')
           setPreviewKey((key) => key + 1)
           setNotice(
@@ -1396,8 +1441,73 @@ export function GameStudio({
       {node}
     </CanvasToolButton>
   )
+  function selectWorkspaceView(id: string) {
+    setAssetZoom(1)
+    setBrowserPlaying(false)
+    setPlaying(false)
+    if (projectAssets.assets.some((asset) => asset.id === id)) {
+      setSelectedAssetId(id)
+      setView('preview')
+    } else {
+      setSelectedAssetId('')
+      setView(
+        id === 'code' || id === 'assets' || id === 'test' ? id : 'preview',
+      )
+    }
+    setLeftOpen(false)
+  }
+  function openChat() {
+    setRight('copilot')
+    showRightPanel(true)
+  }
+  function toggleToolPanel(next: 'notes' | 'history' | 'settings') {
+    const opening = toolPanel !== next
+    setToolPanel(opening ? next : null)
+    setLeftOpen(false)
+    if (opening && window.matchMedia('(max-width: 850px)').matches) {
+      setRightOpen(false)
+      setChatDocked(false)
+    }
+    if (opening && next === 'history' && project)
+      void task('history', async () =>
+        setHistory(
+          (
+            await arcade<{ revisions: StudioProject[] }>(
+              `projects/${project.id}/revisions`,
+            )
+          ).revisions,
+        ),
+      )
+  }
+  async function downloadCurrent() {
+    if (selectedAsset) {
+      await downloadGameAsset(selectedAsset)
+      return
+    }
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(document, null, 2)], {
+        type: 'application/json',
+      }),
+    )
+    const link = globalThis.document.createElement('a')
+    link.href = url
+    link.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  async function removeCurrentAsset() {
+    if (!selectedAsset || !canEdit) return
+    await task('remove asset', async () => {
+      await projectAssets.remove(selectedAsset.id)
+      selectWorkspaceView('game')
+    })
+  }
   return (
-    <main className="arcade studio-workspace" id="main">
+    <main
+      className="arcade studio-workspace"
+      id="main"
+      data-recording-tools={leftOpen && workspaceGroup === 'recordings'}
+    >
       <nav className="studio-rail" aria-label="Studio sections">
         <Link
           href="/studio"
@@ -1409,7 +1519,8 @@ export function GameStudio({
         </Link>
         {(
           [
-            ['project', 'Project', Folder],
+            ['files', 'Project files', Layers3],
+            ['project', 'Settings', Settings2],
             ['testing', 'Testing', FlaskConical],
             ['recordings', 'Recordings', Film],
             ['publishing', 'Publishing', Upload],
@@ -1446,118 +1557,221 @@ export function GameStudio({
           onClose={() => setComputerOpen(false)}
         />
       )}
-      <CanvasShell
+      <StudioFloatingShell
+        chatOpen={rightOpen}
+        chatDocked={chatDocked}
+        onChat={() => {
+          setToolPanel(null)
+          setChatDocked(true)
+        }}
         className={logsExpanded && logsOpen ? 'studio-logs-expanded' : ''}
-        leftWidth={LEFT_PANEL_WIDTH}
+        leftWidth={workspaceGroup === 'files' ? 260 : LEFT_PANEL_WIDTH}
         rightWidth={RIGHT_PANEL_WIDTH}
         toolbar={
           <>
-            <Link
-              href="/discover"
-              className="studio-back"
-              aria-label="Back to Arcade"
-            >
-              <ArrowLeft size={16} />
-            </Link>
-            <span className="studio-divider" />
-            <ProjectSwitcher
-              current={project ?? undefined}
-              projects={projects}
-              disabled={!user || !!busy || dirty}
-              disabledReason={
-                dirty
-                  ? 'Save your changes before switching project.'
-                  : 'Sign in to open your projects.'
-              }
-              onCreate={() => router.push('/studio')}
-            />
-            <span className="studio-saved">
-              {busy ? (
-                <Loader2 size={12} className="spin" />
-              ) : dirty ? (
-                '•'
-              ) : (
-                <Check size={12} />
-              )}{' '}
-              {busy
-                ? busy === 'copilot'
-                  ? 'Copilot is working'
-                  : 'Working'
-                : dirty
-                  ? 'Unsaved changes'
-                  : project
-                    ? `Revision ${project.revision}`
-                    : 'Draft preview'}
-            </span>
-            <span
-              className={`studio-live-readiness ${liveReadiness.liveReady ? 'is-ready' : 'is-preview'}`}
-              title={liveReadiness.blockers.join(' ')}
-            >
-              {liveReadiness.liveReady ? 'Live-ready' : 'Preview only'}
-            </span>
-            <div className="studio-toolbar-end">
-              {project && canEdit ? (
-                <ExternalAgentDialog
-                  signedIn={!!user}
-                  project={{
-                    id: project.id,
-                    title: project.document.title,
-                    revision: project.revision,
-                  }}
-                  trigger={
+            <div className="studio-canvas-top-left">
+              <StudioChromeGroup>
+                {icon(
+                  <PanelLeftClose size={16} />,
+                  leftOpen ? 'Hide project files' : 'Project files',
+                  () => {
+                    setWorkspaceGroup('files')
+                    showLeftPanel(!leftOpen)
+                  },
+                  leftOpen,
+                )}
+              </StudioChromeGroup>
+              <StudioArtifactPicker
+                title={title}
+                assets={projectAssets.assets}
+                selected={
+                  selectedAsset?.id ||
+                  (view === 'code'
+                    ? 'code'
+                    : view === 'assets'
+                      ? 'assets'
+                      : 'game')
+                }
+                onSelect={selectWorkspaceView}
+                canEdit={canEdit}
+                onRemove={() => void removeCurrentAsset()}
+                onDownload={() => void task('download', downloadCurrent)}
+                projectPicker={
+                  <ProjectSwitcher
+                    current={project}
+                    projects={projects}
+                    disabled={!user || !!busy || dirty}
+                    disabledReason={
+                      dirty
+                        ? 'Save changes before switching project.'
+                        : 'Sign in to open your projects.'
+                    }
+                    onCreate={() => router.push('/studio')}
+                  />
+                }
+              />
+              <StudioChromeGroup>
+                {icon(
+                  <MessageSquare size={16} />,
+                  'Notes',
+                  () => toggleToolPanel('notes'),
+                  toolPanel === 'notes',
+                )}
+                {icon(
+                  <History size={16} />,
+                  'History',
+                  () => toggleToolPanel('history'),
+                  toolPanel === 'history',
+                )}
+                {icon(
+                  <Settings2 size={16} />,
+                  'Copilot settings',
+                  () => toggleToolPanel('settings'),
+                  toolPanel === 'settings',
+                )}
+              </StudioChromeGroup>
+            </div>
+            <div className="studio-canvas-top-right">
+              <div className="studio-canvas-zoom">
+                <StudioChromeGroup>
+                  <CanvasToolButton
+                    label="Zoom out"
+                    onClick={() =>
+                      selectedAsset
+                        ? setAssetZoom((value) => Math.max(0.5, value - 0.1))
+                        : zoomOut()
+                    }
+                  >
+                    <span>−</span>
+                  </CanvasToolButton>
+                  <button
+                    className="studio-zoom-value"
+                    title="Fit to canvas"
+                    aria-label="Reset zoom"
+                    onClick={() => {
+                      setAssetZoom(1)
+                      resetZoom()
+                    }}
+                  >
+                    {Math.round((selectedAsset ? assetZoom : zoom) * 100)}%
+                  </button>
+                  <CanvasToolButton
+                    label="Zoom in"
+                    onClick={() =>
+                      selectedAsset
+                        ? setAssetZoom((value) => Math.min(3, value + 0.1))
+                        : zoomIn()
+                    }
+                  >
+                    <span>+</span>
+                  </CanvasToolButton>
+                </StudioChromeGroup>
+              </div>
+              <StudioChromeGroup>
+                {canEdit && (
+                  <CanvasToolButton
+                    label={dirty ? 'Save changes' : 'Project saved'}
+                    disabled={!!busy || !dirty}
+                    onClick={() =>
+                      void task('save', async () => {
+                        await save()
+                        setNotice('Revision saved.')
+                      })
+                    }
+                  >
+                    <Save size={16} />
+                  </CanvasToolButton>
+                )}
+                {icon(
+                  <Download size={16} />,
+                  selectedAsset ? 'Download asset' : 'Download game',
+                  () => void task('download', downloadCurrent),
+                )}
+                {icon(
+                  <MessageSquare size={16} />,
+                  rightOpen ? 'Collapse chat' : 'Show chat',
+                  () => {
+                    openChat()
+                    showRightPanel(!rightOpen)
+                  },
+                  rightOpen,
+                )}
+                <details className="studio-more-actions">
+                  <summary title="More actions" aria-label="More actions">
+                    <MoreHorizontal size={16} />
+                  </summary>
+                  <div>
+                    <div className="studio-mobile-tools">
+                      <button onClick={() => toggleToolPanel('notes')}>
+                        <MessageSquare size={14} /> Notes
+                      </button>
+                      <button onClick={() => toggleToolPanel('history')}>
+                        <History size={14} /> History
+                      </button>
+                      <button onClick={() => toggleToolPanel('settings')}>
+                        <Settings2 size={14} /> Copilot settings
+                      </button>
+                    </div>
+                    {project && canEdit && (
+                      <ExternalAgentDialog
+                        signedIn={!!user}
+                        project={{
+                          id: project.id,
+                          title: project.document.title,
+                          revision: project.revision,
+                        }}
+                        trigger={
+                          <button>
+                            <SquareTerminal size={14} /> Build with your own
+                            agent
+                          </button>
+                        }
+                      />
+                    )}
                     <button
-                      type="button"
-                      className="ac-button ac-button-secondary studio-external-agent-button"
-                      title="Build with Claude Code, Codex or your own agent"
-                      aria-label="Build with your own agent"
+                      onClick={() => {
+                        setWorkspaceGroup('publishing')
+                        showLeftPanel(true)
+                      }}
                     >
-                      <SquareTerminal size={14} aria-hidden />
-                      Your agent
+                      <Share2 size={14} /> Publishing & sharing
                     </button>
-                  }
-                />
-              ) : null}
-              {user ? (
-                <>
-                  {canEdit ? (
-                    <Button
-                      disabled={!!busy}
-                      onClick={() =>
-                        void task('save', async () => {
-                          await save()
-                          setNotice('Revision saved.')
-                        })
-                      }
+                    <button
+                      onClick={() => {
+                        setWorkspaceGroup('testing')
+                        showLeftPanel(true)
+                      }}
                     >
-                      <Save size={14} />
-                      Save
-                    </Button>
-                  ) : null}
-                  {isOwner && liveReadiness.liveReady ? (
-                    <Button
-                      disabled={!!busy}
-                      onClick={() => void task('publish', publish)}
-                      variant="primary"
+                      <FlaskConical size={14} /> Playtesting
+                    </button>
+                    <button
+                      onClick={() => {
+                        setWorkspaceGroup('recordings')
+                        showLeftPanel(true)
+                      }}
                     >
-                      <Upload size={14} />
-                      Publish
-                    </Button>
-                  ) : null}
-                </>
-              ) : (
-                <a
-                  className="ac-button ac-button-primary"
-                  href="/api/auth/login?next=/studio"
-                >
-                  Sign in to create
-                </a>
-              )}
-              {icon(
-                <PanelRightClose size={16} />,
-                'Toggle assistant panel',
-                () => showRightPanel(!rightOpen),
-                rightOpen,
-              )}
+                      <Film size={14} /> Recordings
+                    </button>
+                    {isOwner && liveReadiness.liveReady && (
+                      <button
+                        disabled={!!busy}
+                        onClick={() => void task('publish', publish)}
+                      >
+                        <Upload size={14} /> Publish game
+                      </button>
+                    )}
+                    <small>
+                      {busy
+                        ? 'Working…'
+                        : dirty
+                          ? 'Unsaved changes'
+                          : project
+                            ? `Saved · revision ${project.revision}`
+                            : 'Draft preview'}
+                    </small>
+                  </div>
+                </details>
+              </StudioChromeGroup>
             </div>
           </>
         }
@@ -1566,8 +1780,12 @@ export function GameStudio({
             <>
               <div className="studio-panel-heading">
                 <span>
-                  {workspaceGroup.charAt(0).toUpperCase() +
-                    workspaceGroup.slice(1)}
+                  {workspaceGroup === 'files'
+                    ? 'Project files'
+                    : workspaceGroup === 'project'
+                      ? 'Settings'
+                      : workspaceGroup.charAt(0).toUpperCase() +
+                        workspaceGroup.slice(1)}
                 </span>
                 {icon(
                   <PanelLeftClose size={14} />,
@@ -1575,6 +1793,32 @@ export function GameStudio({
                   () => showLeftPanel(false),
                 )}
               </div>
+              {workspaceGroup === 'files' && (
+                <StudioProjectFiles
+                  title={document.title}
+                  files={
+                    isBrowserGame(document)
+                      ? document.files
+                      : [{ path: 'game.json' }]
+                  }
+                  assets={projectAssets.assets}
+                  loading={projectAssets.loading}
+                  error={projectAssets.error}
+                  selected={
+                    selectedAssetId ||
+                    (view === 'code'
+                      ? selectedSourceFile
+                      : view === 'preview'
+                        ? 'game'
+                        : view)
+                  }
+                  onSelect={selectWorkspaceView}
+                  onSource={(path) => {
+                    setSelectedSourceFile(path)
+                    selectWorkspaceView('code')
+                  }}
+                />
+              )}
               <div hidden={workspaceGroup !== 'payments'}>
                 <CreatorEconomySettings
                   value={document.monetization}
@@ -2497,14 +2741,6 @@ export function GameStudio({
                     e.target.value = ''
                   }}
                 />
-                {project && (
-                  <GameAssets
-                    projectId={project.id}
-                    revision={project.revision}
-                    refreshKey={publicationRefresh}
-                    canEdit={canEdit}
-                  />
-                )}
                 <p className="studio-help">
                   <Link href="/docs">
                     Authoring contract <ArrowUpRight size={14} aria-hidden />
@@ -2517,72 +2753,52 @@ export function GameStudio({
         right={
           rightOpen && (
             <>
-              <div className="studio-tabs">
-                <Tabs
-                  value={right}
-                  onValueChange={(next) => {
-                    setRight(next as typeof right)
-                    if (next === 'history' && project)
-                      void task('history', async () =>
-                        setHistory(
-                          (
-                            await arcade<{ revisions: StudioProject[] }>(
-                              `projects/${project.id}/revisions`,
-                            )
-                          ).revisions,
-                        ),
-                      )
-                  }}
-                  variant="underline"
-                  ariaLabel="Assistant panel"
+              <header className="studio-chat-heading">
+                <Bot size={17} />
+                <strong>
+                  {right === 'sessions'
+                    ? 'Conversations'
+                    : agents.find((agent) => agent.agentId === copilotId)
+                        ?.name || 'Copilot'}
+                </strong>
+                <button
+                  aria-label={
+                    right === 'sessions' ? 'Back to chat' : 'Conversations'
+                  }
+                  title="Conversations"
+                  onClick={() =>
+                    setRight(right === 'sessions' ? 'copilot' : 'sessions')
+                  }
                 >
-                  <Tab value="copilot">Copilot</Tab>
-                  <Tab value="sessions">Sessions</Tab>
-                  <Tab value="notes" count={visibleNotes.length}>
-                    Notes
-                  </Tab>
-                  <Tab value="history">Revisions</Tab>
-                </Tabs>
-                <div className="studio-tabs-actions">
-                  <button
-                    type="button"
-                    title="New conversation"
-                    aria-label="New conversation"
-                    disabled={!!busy || copilot.loading || !copilotId}
-                    onClick={() => {
-                      setRight('copilot')
-                      void copilot.create()
-                    }}
-                  >
-                    <Plus size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Copilot settings"
-                    title="Copilot settings"
-                    aria-pressed={right === 'settings'}
-                    onClick={() =>
-                      setRight(right === 'settings' ? 'copilot' : 'settings')
-                    }
-                  >
-                    <Settings size={15} />
-                  </button>
-                </div>
-              </div>
-              {right === 'settings' ? (
-                <CopilotSettings
-                  copilot={copilot}
-                  busy={!!busy}
-                  onComputer={() => setComputerOpen(true)}
-                />
-              ) : right === 'sessions' ? (
+                  <MessageSquare size={15} />
+                </button>
+                <button
+                  aria-label="New conversation"
+                  title="New conversation"
+                  disabled={!!busy || copilot.loading || !copilotId}
+                  onClick={() => {
+                    openChat()
+                    void copilot.create()
+                  }}
+                >
+                  <Plus size={15} />
+                </button>
+                <button
+                  aria-label="Collapse chat"
+                  title="Collapse chat"
+                  onClick={() => showRightPanel(false)}
+                >
+                  <X size={16} />
+                </button>
+              </header>
+              {right === 'sessions' ? (
                 <CopilotSessionList
                   copilot={copilot}
                   agentId={copilotId}
                   busy={!!busy}
-                  onOpen={() => setRight('copilot')}
+                  onOpen={() => openChat()}
                 />
-              ) : right === 'copilot' ? (
+              ) : (
                 <div className="studio-copilot">
                   <p className="copilot-session-name" title="Open conversation">
                     {copilotSessionTitle(copilot)}
@@ -2639,7 +2855,7 @@ export function GameStudio({
                         <button
                           onClick={() => {
                             setTool('point')
-                            setRight('notes')
+                            setToolPanel('notes')
                           }}
                         >
                           Point to something to improve <MapPin size={12} />
@@ -2707,33 +2923,30 @@ export function GameStudio({
                       </div>
                     )}
                   </div>
-                  <ArcadeComposer
-                    value={prompt}
-                    onChange={setPrompt}
-                    identity={{ ...identity, agents, copilotId }}
-                    onAgentChange={setCopilotId}
-                    busy={!!busy || copilot.loading}
-                    context={
-                      project
-                        ? `Revision ${project.revision} · ${visibleNotes.length} notes attached`
-                        : 'Project context'
-                    }
-                    onSubmit={(attachments, model) => {
-                      if (
-                        !user ||
-                        !prompt.trim() ||
-                        !copilotId ||
-                        copilot.loading ||
-                        copilot.error
-                      )
-                        return
-                      const message = prompt
-                      setPrompt('')
-                      void runCopilot(message, attachments, model)
-                    }}
-                  />
                 </div>
-              ) : right === 'notes' ? (
+              )}
+            </>
+          )
+        }
+        details={
+          toolPanel && (
+            <StudioFloatingPanel
+              title={
+                toolPanel === 'notes'
+                  ? 'Notes'
+                  : toolPanel === 'history'
+                    ? 'History'
+                    : 'Copilot settings'
+              }
+              onClose={() => setToolPanel(null)}
+            >
+              {toolPanel === 'settings' ? (
+                <CopilotSettings
+                  copilot={copilot}
+                  busy={!!busy}
+                  onComputer={() => setComputerOpen(true)}
+                />
+              ) : toolPanel === 'notes' ? (
                 <div className="studio-notes">
                   {draft && (
                     <form
@@ -2795,7 +3008,7 @@ export function GameStudio({
                       <small>
                         Revision {a.revision}
                         {a.revision !== project.revision
-                          ? ' · Earlier revision — review before applying'
+                          ? ' · Earlier revision, review before applying'
                           : ''}
                         {a.tick !== undefined ? ` · Turn ${a.tick}` : ''}
                       </small>
@@ -2805,7 +3018,7 @@ export function GameStudio({
                             setPrompt(
                               `Please address this annotation from revision ${a.revision}: ${a.body}`,
                             )
-                            setRight('copilot')
+                            openChat()
                           }}
                         >
                           Ask Copilot
@@ -2869,8 +3082,67 @@ export function GameStudio({
                   ))}
                 </div>
               )}
-            </>
+            </StudioFloatingPanel>
           )
+        }
+        dock={
+          <>
+            <div className="studio-dock-heading">
+              <span>
+                {busy === 'copilot'
+                  ? 'Copilot is working…'
+                  : selectedAsset
+                    ? 'Ask about this asset'
+                    : 'Build with your copilot'}
+              </span>
+              <button
+                onClick={() => {
+                  openChat()
+                  showRightPanel(true)
+                }}
+              >
+                Show chat
+              </button>
+              <button
+                aria-label="Minimize composer"
+                title="Minimize composer"
+                onClick={() => setChatDocked(false)}
+              >
+                <Minimize2 size={14} />
+              </button>
+            </div>
+            <ArcadeComposer
+              value={prompt}
+              onChange={setPrompt}
+              identity={{ ...identity, agents, copilotId }}
+              onAgentChange={setCopilotId}
+              busy={!!busy || copilot.loading}
+              context={
+                visibleNotes.length
+                  ? `${visibleNotes.length} notes attached`
+                  : undefined
+              }
+              placeholder={
+                selectedAsset
+                  ? `Ask about ${selectedAsset.name}…`
+                  : 'Describe your game or a change…'
+              }
+              onSubmit={(attachments, model) => {
+                if (
+                  !user ||
+                  !prompt.trim() ||
+                  !copilotId ||
+                  copilot.loading ||
+                  copilot.error
+                )
+                  return
+                openChat()
+                const message = prompt
+                setPrompt('')
+                void runCopilot(message, attachments, model)
+              }}
+            />
+          </>
         }
         bottom={
           !logsOpen ? undefined : isBrowserGame(document) && browserRun ? (
@@ -3055,343 +3327,329 @@ export function GameStudio({
             </button>
           </div>
         )}
-        <div className="studio-stage-toolbar">
-          <div className="studio-segment">
-            {(isBrowserGame(document)
-              ? (['preview', 'code'] as const)
-              : (['preview', 'code', 'test'] as const)
-            ).map((v) => (
+        <div
+          className="studio-canvas-palette"
+          role="toolbar"
+          aria-label="Canvas tools"
+        >
+          <button
+            className={
+              view === 'preview' && !selectedAsset && tool === 'select'
+                ? 'is-active'
+                : ''
+            }
+            onClick={() => {
+              selectWorkspaceView('game')
+              setTool('select')
+            }}
+          >
+            <MousePointer2 size={15} />
+            <span>
+              {selectedAsset || view !== 'preview' ? 'Play game' : 'Select'}
+            </span>
+          </button>
+          {view === 'preview' && !selectedAsset && (
+            <>
               <button
-                key={v}
-                className={view === v ? 'is-active' : ''}
+                className={tool === 'point' ? 'is-active' : ''}
                 onClick={() => {
-                  if (v !== 'test') setPlaying(false)
-                  setView(v)
+                  setTool('point')
+                  setToolPanel('notes')
                 }}
               >
-                {v === 'preview' ? (
-                  <Gamepad2 size={13} />
-                ) : v === 'code' ? (
-                  <Code2 size={13} />
-                ) : (
-                  <FlaskConical size={13} />
-                )}{' '}
-                {v === 'test' ? 'Test Arena' : v[0]!.toUpperCase() + v.slice(1)}
+                <MapPin size={15} />
+                <span>Pin a note</span>
               </button>
-            ))}
-          </div>
-          <div className="studio-stage-actions">
-            {!logsOpen && (browserRun || view === 'test')
-              ? icon(<FlaskConical size={14} />, 'Open test logs', () =>
-                  setLogsOpen(true),
-                )
-              : null}
-            {!leftOpen &&
-              icon(<Folder size={15} />, 'Open project panel', () =>
-                showLeftPanel(true),
-              )}
-            {view === 'test' ? (
-              <>
-                <Button
-                  disabled={!user || !!busy}
-                  onClick={() => void task('prepare test', startRun)}
-                >
-                  <RotateCcw size={13} />
-                  {run ? 'New run' : 'Run agents'}
-                </Button>
-                {run && (
-                  <>
-                    {icon(
-                      playing ? <Pause size={15} /> : <Play size={15} />,
-                      playing ? 'Pause test' : 'Continue test',
-                      () => setPlaying(!playing),
-                    )}
-                    <button
-                      className="studio-icon"
-                      aria-label="Step one decision"
-                      disabled={!!busy || playing || run.status !== 'running'}
-                      onClick={() => void task('step', stepRun)}
-                    >
-                      <SkipForward size={15} />
-                    </button>
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                {icon(
-                  <MousePointer2 size={15} />,
-                  'Interact with game',
-                  () => setTool('select'),
-                  tool === 'select',
-                )}
-                {icon(
-                  <MapPin size={15} />,
-                  'Point annotation',
-                  () => {
-                    setTool('point')
-                    setRight('notes')
-                    showRightPanel(true)
-                  },
-                  tool === 'point',
-                )}
-                {icon(
-                  <Scan size={15} />,
-                  'Region annotation',
-                  () => {
-                    setTool('region')
-                    setRight('notes')
-                    showRightPanel(true)
-                  },
-                  tool === 'region',
-                )}
-                <CanvasToolButton
-                  label="Zoom out"
-                  onClick={zoomOut}
-                  disabled={zoom <= ZOOM_MIN}
-                >
-                  <span>−</span>
-                </CanvasToolButton>
-                <button
-                  type="button"
-                  className="studio-help studio-zoom-reset"
-                  onClick={resetZoom}
-                  title="Fit preview to stage"
-                  aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to fit`}
-                >
-                  {Math.round(zoom * 100)}%
-                </button>
-                <CanvasToolButton
-                  label="Zoom in"
-                  onClick={zoomIn}
-                  disabled={zoom >= ZOOM_MAX}
-                >
-                  <span>+</span>
-                </CanvasToolButton>
-                {icon(<RotateCcw size={14} />, 'Restart preview', () =>
-                  setPreviewKey((k) => k + 1),
-                )}
-                {icon(
-                  fullscreen ? (
-                    <Minimize2 size={14} />
-                  ) : (
-                    <Maximize2 size={14} />
-                  ),
-                  fullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview',
-                  () => {
-                    if (globalThis.document.fullscreenElement)
-                      void globalThis.document.exitFullscreen()
-                    else void previewStageRef.current?.requestFullscreen()
-                  },
-                  fullscreen,
-                )}
-              </>
-            )}
-          </div>
-        </div>
-        {view === 'code' ? (
-          isBrowserGame(document) ? (
-            // Generated source is shown in the same window chrome Commons uses
-            // for an agent's code project, so a game reads as a work product
-            // rather than as a text box inside a settings panel.
-            <CommonsWindow
-              className="studio-window"
-              tone="dark"
-              title={`${title} — source`}
-              status={`${document.files.length} file${document.files.length === 1 ? '' : 's'} · ${sourceSize}`}
-            >
-              <StudioCodeEditor
-                files={document.files}
-                onChange={(path, content) =>
-                  update({
-                    files: document.files.map((f) =>
-                      f.path === path ? { ...f, content } : f,
-                    ),
-                  })
-                }
-              />
-            </CommonsWindow>
-          ) : (
-            <div className="studio-code">
-              <div>
-                <Code2 size={13} />
-                game.json
-                <Button
-                  onClick={() =>
-                    void task('compile', async () => {
-                      update(gameDocumentSchema.parse(JSON.parse(source)))
-                      setView('preview')
-                    })
-                  }
-                >
-                  Compile preview
-                </Button>
-              </div>
-              <StudioCodeEditor
-                files={[{ path: 'game.json', content: source }]}
-                onChange={(_path, content) => setSource(content)}
-              />
-            </div>
-          )
-        ) : (
-          <div className="studio-preview-stage" ref={previewStageRef}>
-            {fullscreen ? (
               <button
-                className="studio-fullscreen-exit"
-                onClick={() => void globalThis.document.exitFullscreen()}
+                className={tool === 'region' ? 'is-active' : ''}
+                onClick={() => {
+                  setTool('region')
+                  setToolPanel('notes')
+                }}
               >
-                <Minimize2 size={15} /> Exit fullscreen
+                <Scan size={15} />
+                <span>Mark an area</span>
               </button>
-            ) : null}
-            <div className="studio-preview-meta">
-              <span>
-                {view === 'test'
-                  ? `Test run · revision ${run?.revision ?? '—'}`
-                  : 'Compiled game preview'}
-              </span>
-              <span>
-                {isBrowserGame(document)
-                  ? 'Browser project'
-                  : `${document.boardSize} × ${document.boardSize} · Turn based`}
-              </span>
-            </div>
-            <div className="studio-preview-viewport" ref={viewportRef}>
-              <div className="studio-preview-frame" style={frameStyle}>
-                {browserRun && browserAction ? (
-                  <div
-                    className={`studio-live-action${browserAction.fallback ? ' is-fallback' : ''}`}
-                    aria-live="polite"
+              <button
+                title="Restart game"
+                aria-label="Restart game"
+                onClick={() => setPreviewKey((key) => key + 1)}
+              >
+                <RotateCcw size={15} />
+              </button>
+            </>
+          )}
+          {selectedAsset && canEdit && (
+            <button
+              onClick={() => {
+                setPrompt(
+                  `Change the ${selectedAsset.role.replace('-', ' ')} artwork "${selectedAsset.name}": `,
+                )
+                openChat()
+                setChatDocked(true)
+              }}
+            >
+              <Code2 size={15} />
+              <span>Edit with Copilot</span>
+            </button>
+          )}
+          <button
+            onClick={() => {
+              if (globalThis.document.fullscreenElement)
+                void globalThis.document.exitFullscreen()
+              else
+                void globalThis.document
+                  .getElementById('main')
+                  ?.requestFullscreen()
+            }}
+          >
+            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            <span>{fullscreen ? 'Exit fullscreen' : 'Expand'}</span>
+          </button>
+        </div>
+        {view === 'code' && (
+          <section
+            className="studio-source-panel"
+            role="region"
+            id="studio-surface-code"
+            aria-label="Game source"
+          >
+            {isBrowserGame(document) ? (
+              // Generated source is shown in the same window chrome Commons uses
+              // for an agent's code project, so a game reads as a work product
+              // rather than as a text box inside a settings panel.
+              <CommonsWindow
+                className="studio-window"
+                tone="dark"
+                title={`${title} · source`}
+                status={`${document.files.length} file${document.files.length === 1 ? '' : 's'} · ${sourceSize}`}
+              >
+                <StudioCodeEditor
+                  files={document.files}
+                  filePath={selectedSourceFile}
+                  onFileChange={setSelectedSourceFile}
+                  onChange={
+                    canEdit
+                      ? (path, content) =>
+                          update({
+                            files: document.files.map((f) =>
+                              f.path === path ? { ...f, content } : f,
+                            ),
+                          })
+                      : undefined
+                  }
+                />
+              </CommonsWindow>
+            ) : (
+              <div className="studio-code">
+                <div>
+                  <Code2 size={13} />
+                  game.json
+                  <Button
+                    onClick={() =>
+                      void task('compile', async () => {
+                        update(gameDocumentSchema.parse(JSON.parse(source)))
+                        setView('preview')
+                      })
+                    }
                   >
-                    <Bot size={14} />
-                    <span>
-                      <strong>{browserAction.seat}</strong>
-                      {browserAction.action}
-                    </span>
-                    {browserAction.fallback ? (
-                      <small>service fallback</small>
-                    ) : null}
-                  </div>
-                ) : null}
-                {/* A live browser run must keep the shared frame interactive so
+                    Compile preview
+                  </Button>
+                </div>
+                <StudioCodeEditor
+                  files={[{ path: 'game.json', content: source }]}
+                  onChange={
+                    canEdit ? (_path, content) => setSource(content) : undefined
+                  }
+                />
+              </div>
+            )}
+          </section>
+        )}
+        {view === 'assets' && (
+          <StudioAssetGallery
+            assets={projectAssets.assets}
+            loading={projectAssets.loading}
+            error={projectAssets.error}
+            onOpen={selectWorkspaceView}
+          />
+        )}
+        {selectedAsset && (
+          <StudioAssetPreview
+            key={selectedAsset.id}
+            asset={selectedAsset}
+            zoom={assetZoom}
+          />
+        )}
+
+        <div
+          className="studio-preview-stage"
+          ref={previewStageRef}
+          hidden={
+            view === 'code' || view === 'assets' || Boolean(selectedAsset)
+          }
+          role="region"
+          id={view === 'test' ? 'studio-surface-test' : 'studio-surface-game'}
+          aria-label="Playable game"
+        >
+          {fullscreen ? (
+            <button
+              className="studio-fullscreen-exit"
+              onClick={() => void globalThis.document.exitFullscreen()}
+            >
+              <Minimize2 size={15} /> Exit fullscreen
+            </button>
+          ) : null}
+          <div className="studio-preview-meta">
+            <span>
+              {view === 'test'
+                ? `Test run · revision ${run?.revision ?? '—'}`
+                : 'Compiled game preview'}
+            </span>
+            <span>
+              {isBrowserGame(document)
+                ? 'Browser project'
+                : `${document.boardSize} × ${document.boardSize} · Turn based`}
+            </span>
+          </div>
+          <div className="studio-preview-viewport" ref={viewportRef}>
+            <div className="studio-preview-frame" style={frameStyle}>
+              {browserRun && browserAction ? (
+                <div
+                  className={`studio-live-action${browserAction.fallback ? ' is-fallback' : ''}`}
+                  aria-live="polite"
+                >
+                  <Bot size={14} />
+                  <span>
+                    <strong>{browserAction.seat}</strong>
+                    {browserAction.action}
+                  </span>
+                  {browserAction.fallback ? (
+                    <small>service fallback</small>
+                  ) : null}
+                </div>
+              ) : null}
+              {/* A live browser run must keep the shared frame interactive so
                 its animation clocks run. The sibling shield blocks unlogged
                 pointer input without enabling the frame's freeze mode. */}
-                <CompiledArtifactFrame
-                  recordingLabels={{
-                    start: (
-                      <>
-                        <Circle size={12} aria-hidden="true" /> Record
-                        interaction
-                      </>
-                    ),
-                    stop: (
-                      <>
-                        <Square size={12} aria-hidden="true" /> Stop recording
-                      </>
-                    ),
-                    dismissError: <X size={14} aria-hidden="true" />,
-                  }}
-                  key={previewKey}
-                  ref={compiledRef}
-                  onRecording={(recording) =>
-                    void saveInteractionRecording(recording)
-                  }
-                  preview={
-                    compiled.html
-                      ? { type: 'html', html: compiled.html }
-                      : {
-                          type: 'unavailable',
-                          error: `The source could not compile: ${compiled.error} Check the entry file and local imports, or ask your copilot to fix the project.`,
-                        }
-                  }
-                  interactive={tool === 'select' && !reviewingBrowserRun}
-                  title={`${document.title} compiled game`}
-                  revision={`${previewKey}:${view}:${run?.steps ?? 0}`}
+              <CompiledArtifactFrame
+                recordingLabels={{
+                  start: (
+                    <>
+                      <Circle size={12} aria-hidden="true" /> Record interaction
+                    </>
+                  ),
+                  stop: (
+                    <>
+                      <Square size={12} aria-hidden="true" /> Stop recording
+                    </>
+                  ),
+                  dismissError: <X size={14} aria-hidden="true" />,
+                }}
+                key={previewKey}
+                ref={compiledRef}
+                onRecording={(recording) =>
+                  void saveInteractionRecording(recording)
+                }
+                preview={
+                  compiled.html
+                    ? { type: 'html', html: compiled.html }
+                    : {
+                        type: 'unavailable',
+                        error: `The source could not compile: ${compiled.error} Check the entry file and local imports, or ask your copilot to fix the project.`,
+                      }
+                }
+                interactive={
+                  (view === 'preview' || view === 'test') &&
+                  !selectedAsset &&
+                  tool === 'select' &&
+                  !reviewingBrowserRun
+                }
+                title={`${document.title} compiled game`}
+                revision={`${previewKey}:${view === 'test' ? 'test' : 'preview'}:${run?.steps ?? 0}`}
+              />
+              {browserRun && !isManagedBrowserGame(document) ? (
+                <div
+                  className="studio-agent-input-shield"
+                  aria-hidden="true"
+                  title="Use the Test Arena controls while this session is running"
                 />
-                {browserRun && !isManagedBrowserGame(document) ? (
-                  <div
-                    className="studio-agent-input-shield"
-                    aria-hidden="true"
-                    title="Use the Test Arena controls while this session is running"
-                  />
-                ) : null}
-                <AnnotationLayer
-                  tool={view === 'test' ? 'select' : tool}
-                  notes={visibleNotes}
-                  onCreate={(g) => {
-                    const frame = compiledRef.current
-                    const moment = frame?.moment()
-                    annotationContext.current = frame
-                      ? Promise.all([
-                          frame.observe(),
-                          frame
-                            .snapshot()
-                            .then(async (snapshot) => {
-                              if (!project || dirty) return undefined
-                              const saved = await storeRecording(
-                                project.id,
-                                project.revision,
-                                snapshot,
-                                false,
-                              )
-                              setRecordingsRefresh((r) => r + 1)
-                              return saved.id
-                            })
-                            .catch((error) => {
-                              setNotice(
-                                error instanceof Error
-                                  ? error.message
-                                  : 'Could not save the annotation snapshot.',
-                              )
-                              return undefined
-                            }),
-                        ])
-                          .then(([observation, snapshotRecordingId]) => ({
-                            viewport: { width: 1280, height: 720 },
-                            moment,
-                            observation,
-                            snapshotRecordingId,
-                          }))
-                          .catch(() => ({
-                            viewport: { width: 1280, height: 720 },
-                            moment,
-                          }))
-                      : undefined
-                    setDraft(g)
-                    setRight('notes')
-                    showRightPanel(true)
-                  }}
-                  onSelect={(a) => {
-                    setRight('notes')
-                    showRightPanel(true)
-                    setNotice(a.body)
-                  }}
-                />
-              </div>
-            </div>
-            <div className="studio-preview-footer">
-              <span className="studio-status-dot" />
-              {view === 'test'
-                ? run?.status === 'completed'
-                  ? 'Run complete · replay available below'
-                  : playing
-                    ? 'Agents are playing'
-                    : 'Test paused'
-                : tool !== 'select'
-                  ? `Click${tool === 'region' ? ' and drag' : ''} to annotate`
-                  : isBrowserGame(document) && browserRun
-                    ? browserPlaying
-                      ? `${browserRun.controllers.filter((controller) => controller.kind === 'agent').length} agents are playing · human turns use the legal-action panel`
-                      : `Session paused · ${realtimePreview ? frameDecisions : browserRun.step} decisions`
-                    : 'Play directly in the preview'}
-              <span className="studio-preview-trust">
-                {view === 'test'
-                  ? 'Authoritative test state'
-                  : 'Isolated preview'}
-              </span>
+              ) : null}
+              <AnnotationLayer
+                tool={view === 'test' ? 'select' : tool}
+                notes={visibleNotes}
+                onCreate={(g) => {
+                  const frame = compiledRef.current
+                  const moment = frame?.moment()
+                  annotationContext.current = frame
+                    ? Promise.all([
+                        frame.observe(),
+                        frame
+                          .snapshot()
+                          .then(async (snapshot) => {
+                            if (!project || dirty) return undefined
+                            const saved = await storeRecording(
+                              project.id,
+                              project.revision,
+                              snapshot,
+                              false,
+                            )
+                            setRecordingsRefresh((r) => r + 1)
+                            return saved.id
+                          })
+                          .catch((error) => {
+                            setNotice(
+                              error instanceof Error
+                                ? error.message
+                                : 'Could not save the annotation snapshot.',
+                            )
+                            return undefined
+                          }),
+                      ])
+                        .then(([observation, snapshotRecordingId]) => ({
+                          viewport: { width: 1280, height: 720 },
+                          moment,
+                          observation,
+                          snapshotRecordingId,
+                        }))
+                        .catch(() => ({
+                          viewport: { width: 1280, height: 720 },
+                          moment,
+                        }))
+                    : undefined
+                  setDraft(g)
+                  setToolPanel('notes')
+                }}
+                onSelect={(a) => {
+                  setToolPanel('notes')
+                  setNotice(a.body)
+                }}
+              />
             </div>
           </div>
-        )}
-      </CanvasShell>
+          <div className="studio-preview-footer">
+            <span className="studio-status-dot" />
+            {view === 'test'
+              ? run?.status === 'completed'
+                ? 'Run complete · replay available below'
+                : playing
+                  ? 'Agents are playing'
+                  : 'Test paused'
+              : tool !== 'select'
+                ? `Click${tool === 'region' ? ' and drag' : ''} to annotate`
+                : isBrowserGame(document) && browserRun
+                  ? browserPlaying
+                    ? `${browserRun.controllers.filter((controller) => controller.kind === 'agent').length} agents are playing · human turns use the legal-action panel`
+                    : `Session paused · ${realtimePreview ? frameDecisions : browserRun.step} decisions`
+                  : 'Play directly in the preview'}
+            <span className="studio-preview-trust">
+              {view === 'test'
+                ? 'Authoritative test state'
+                : 'Isolated preview'}
+            </span>
+          </div>
+        </div>
+      </StudioFloatingShell>
     </main>
   )
 }
