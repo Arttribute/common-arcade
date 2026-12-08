@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { ImageIcon, Music2, X } from 'lucide-react'
-import { arcade } from '../../lib/api'
+import { arcade, ArcadeApiError } from '../../lib/api'
 import type { GameAsset } from '../../lib/game-assets'
 
 export function GameAssets({
@@ -27,7 +27,10 @@ export function GameAssets({
         }
       })
       .catch((e) => {
-        if (active) setError(e.message)
+        if (active)
+          setError(
+            e instanceof ArcadeApiError && e.status === 404 ? '' : e.message,
+          )
       })
     return () => {
       active = false

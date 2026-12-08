@@ -4,6 +4,9 @@ Studio uses GPT-6.2 Sol for new agents and runs without an explicit model
 selection. The model picker retains Astra and other configured models.
 `ARCADE_AGENT_MODEL_PROVIDER` and `ARCADE_AGENT_MODEL_ID` override the default.
 The picker obtains the effective default from the control API.
+The web composer enables game asset roles only when that API advertises its
+image model. During a gradual deployment, older APIs continue to receive plain
+file references, and an absent asset-list route does not surface an error.
 
 ## Uploaded assets
 

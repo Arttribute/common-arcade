@@ -21,6 +21,7 @@ export function useArcadeIdentity() {
     { provider: string; modelId: string; displayName: string; tier?: string }[]
   >([])
   const [defaultModelName, setDefaultModelName] = useState('GPT-6.2 Sol')
+  const [gameAssetsEnabled, setGameAssetsEnabled] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   useEffect(() => {
@@ -33,6 +34,7 @@ export function useArcadeIdentity() {
         if (!session.user) return
         void arcade<{
           defaultModel?: { provider: string; modelId: string }
+          imageModel?: string
           models: {
             provider: string
             modelId: string
@@ -43,6 +45,7 @@ export function useArcadeIdentity() {
           .then((result) => {
             if (active) {
               setModels(result.models.filter((m) => m.tier !== 'local'))
+              setGameAssetsEnabled(Boolean(result.imageModel))
               const selected = result.models.find(
                 (m) =>
                   m.provider === result.defaultModel?.provider &&
@@ -51,7 +54,7 @@ export function useArcadeIdentity() {
               setDefaultModelName(
                 selected?.displayName ||
                   result.defaultModel?.modelId ||
-                  'GPT-6.2 Sol',
+                  'GPT-5.5',
               )
             }
           })
@@ -102,7 +105,16 @@ export function useArcadeIdentity() {
       active = false
     }
   }, [])
-  return { user, agents, copilotId, models, defaultModelName, error, loading }
+  return {
+    user,
+    agents,
+    copilotId,
+    models,
+    defaultModelName,
+    gameAssetsEnabled,
+    error,
+    loading,
+  }
 }
 export function ArcadeComposer({
   value,
@@ -143,6 +155,7 @@ export function ArcadeComposer({
       }
       const id = crypto.randomUUID()
       const assetRole =
+        identity.gameAssetsEnabled &&
         /^(image\/(png|jpeg|webp)|audio\/(mpeg|mp3|wav|x-wav|ogg))$/.test(
           file.type,
         )
@@ -218,9 +231,10 @@ export function ArcadeComposer({
                 ? [
                     {
                       fileId: a.fileId,
-                      useInGame: a.assetRole !== 'reference',
-                      ...(a.assetRole && a.assetRole !== 'reference'
-                        ? { role: a.assetRole }
+                      ...(identity.gameAssetsEnabled &&
+                      a.assetRole &&
+                      a.assetRole !== 'reference'
+                        ? { useInGame: true, role: a.assetRole }
                         : {}),
                     },
                   ]
@@ -263,10 +277,13 @@ export function ArcadeComposer({
         onModelChange={setModelKey}
         onFiles={(files) => void upload(files)}
         attachments={attachments}
-        onAttachmentRoleChange={(id, role) =>
-          setAttachments((all) =>
-            all.map((a) => (a.id === id ? { ...a, assetRole: role } : a)),
-          )
+        onAttachmentRoleChange={
+          identity.gameAssetsEnabled
+            ? (id, role) =>
+                setAttachments((all) =>
+                  all.map((a) => (a.id === id ? { ...a, assetRole: role } : a)),
+                )
+            : undefined
         }
         onRemoveAttachment={(id) => {
           const attachment = attachments.find((a) => a.id === id)
