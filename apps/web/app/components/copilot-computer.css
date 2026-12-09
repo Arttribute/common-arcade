@@ -1,0 +1,112 @@
+.copilot-computer {
+  margin: 12px 0;
+  min-width: 0;
+  border: 1px solid #dedee7;
+  border-radius: 12px;
+  overflow: hidden;
+  background: linear-gradient(130deg, #e9edff, #f6f3ff);
+  box-shadow: 0 4px 14px #242b4a0a;
+}
+.copilot-computer .ac-window {
+  margin: 8px;
+  border-radius: 9px;
+  overflow: hidden;
+  box-shadow: 0 3px 12px #252b4a12;
+}
+.copilot-computer .ac-window-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11px;
+}
+.copilot-computer .ac-window-status {
+  max-width: 100%;
+  min-width: 0;
+  font-size: 10px;
+}
+.copilot-computer .ac-window-status > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.copilot-computer .ac-window-toolbar {
+  padding: 7px 9px;
+  overflow: hidden;
+}
+.copilot-computer .ac-window-actions button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.copilot-computer .ac-window-actions button:focus-visible {
+  outline: 2px solid #3260f3;
+}
+.copilot-source-label {
+  padding: 5px 8px;
+  background: #f7f7fa;
+  color: #777480;
+  font: 9px/1.4 system-ui;
+}
+.copilot-computer .ac-source-browser {
+  height: 218px;
+  min-height: 0;
+  grid-template-columns: minmax(65px, 27%) minmax(0, 1fr);
+}
+.copilot-computer .ac-source-tree {
+  min-width: 0;
+  padding: 6px;
+  overflow: auto;
+}
+.copilot-computer .ac-source-tree button {
+  font-size: 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.copilot-computer .ac-source-filebar {
+  font-size: 9px;
+  padding: 5px 8px;
+}
+.copilot-computer .ac-source-editor {
+  min-width: 0;
+  min-height: 0;
+}
+.copilot-computer .ac-source-editor textarea {
+  font-size: 10px;
+  line-height: 1.6;
+  padding: 8px;
+  white-space: pre;
+  resize: none;
+}
+.copilot-computer-empty {
+  height: 145px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  font-size: 11px;
+  color: #827d8d;
+}
+.copilot-build-steps {
+  margin: 0 !important;
+  padding: 7px 10px;
+  font-size: 10px;
+}
+.copilot-build-steps summary {
+  cursor: pointer;
+  color: #777480;
+}
+.copilot-build-steps > div {
+  margin-top: 7px;
+}
+.copilot-computer .is-error {
+  color: #b04444;
+}
