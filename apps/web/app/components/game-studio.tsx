@@ -3037,7 +3037,9 @@ export function GameStudio({
                           activities={
                             copilotActivity.length
                               ? copilotActivity
-                              : copilot.recoveredActivity
+                              : copilot.activeJobId
+                                ? copilot.recoveredActivity
+                                : []
                           }
                           live
                           projectId={project?.id}
