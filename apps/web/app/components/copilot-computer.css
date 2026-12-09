@@ -53,12 +53,14 @@
   font: 9px/1.4 system-ui;
 }
 .copilot-computer .ac-source-browser {
+  display: grid;
   height: 218px;
   min-height: 0;
   grid-template-columns: minmax(65px, 27%) minmax(0, 1fr);
 }
 .copilot-computer .ac-source-tree {
   min-width: 0;
+  width: auto;
   padding: 6px;
   overflow: auto;
 }
