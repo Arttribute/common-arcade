@@ -23,6 +23,7 @@ import {
 import type { GameManifest } from '@common-arcade/protocol'
 import { notFound } from 'next/navigation'
 import { paidHostingUnavailable } from '../../../lib/host-payments'
+import { supportsSoloPlay } from '../../../lib/solo-play'
 import { MatchLauncher } from '../../components/match-launcher'
 
 export const dynamic = 'force-dynamic'
@@ -62,6 +63,7 @@ export default async function GamePage({
     title: game.metadata.title,
   }
   const browserGame = !assessLiveReadiness(document).liveReady
+  const soloGame = supportsSoloPlay(document)
   const artwork =
     game.metadata.thumbnail ?? document.thumbnail ?? legacyGameCovers[gameId]
   const paymentUnavailableReason =
@@ -101,15 +103,18 @@ export default async function GamePage({
             <div className="game-store-action-copy">
               <strong>{game.metadata.title}</strong>
               <span>
-                {browserGame
-                  ? 'Play in your browser'
-                  : 'Play with friends & agents'}
+                {soloGame
+                  ? 'Play solo in your browser'
+                  : browserGame
+                    ? 'Play in your browser'
+                    : 'Play with friends & agents'}
               </span>
             </div>
             <MatchLauncher
               releaseId={releaseId}
               gameId={gameId}
               browserGame={browserGame}
+              soloGame={soloGame}
               remixing={customRelease?.distribution?.remixing}
               license={customRelease?.distribution?.license}
               paymentTerms={document.monetization}
@@ -136,11 +141,15 @@ export default async function GamePage({
               {game.spec.seats.min === game.spec.seats.max
                 ? game.spec.seats.min
                 : `${game.spec.seats.min}–${game.spec.seats.max}`}{' '}
-              players
+              {game.spec.seats.max === 1 ? 'player' : 'players'}
             </span>
             <span>
               <Radio size={16} />
-              {browserGame ? 'Local preview' : 'Live multiplayer'}
+              {soloGame
+                ? 'Solo play'
+                : browserGame
+                  ? 'Local preview'
+                  : 'Live multiplayer'}
             </span>
           </div>
           <section
@@ -148,16 +157,20 @@ export default async function GamePage({
             aria-labelledby="game-preview-heading"
           >
             <div className="game-store-section-heading">
-              <h2 id="game-preview-heading">Try the game</h2>
-              <span>Local practice</span>
+              <h2 id="game-preview-heading">
+                {soloGame ? 'Play here' : 'Try the game'}
+              </h2>
+              <span>{soloGame ? 'Solo' : 'Local practice'}</span>
             </div>
             <div
               id="game-preview"
               className="game-store-preview"
               aria-label={
-                browserGame
-                  ? 'Local preview, not a live session'
-                  : 'Try this game'
+                soloGame
+                  ? 'Solo game'
+                  : browserGame
+                    ? 'Local preview, not a live session'
+                    : 'Try this game'
               }
             >
               <CompiledArtifactFrame
@@ -174,14 +187,21 @@ export default async function GamePage({
                   ),
                   dismissError: <X size={14} aria-hidden="true" />,
                 }}
-                preview={{ type: 'html', html: compilePresentation(document) }}
-                title={`${game.metadata.title} — local practice`}
+                preview={{
+                  type: 'html',
+                  html: compilePresentation(document, undefined, true, {
+                    managedPreview: true,
+                  }),
+                }}
+                title={`${game.metadata.title} · ${soloGame ? 'solo play' : 'local practice'}`}
               />
             </div>
             <p className="game-store-caption">
-              {browserGame
-                ? 'Play this preview here. A live-ready release is needed to host a shared session.'
-                : 'Explore the game here, then choose Play to join or host a live session.'}
+              {soloGame
+                ? 'Play here or choose Play solo for the full game. No account or live session needed.'
+                : browserGame
+                  ? 'Play this preview here. A live-ready release is needed to host a shared session.'
+                  : 'Explore the game here, then choose Play to join or host a live session.'}
             </p>
           </section>
           <div className="game-store-recordings">
@@ -228,9 +248,11 @@ export default async function GamePage({
                 <span>Runtime</span>
                 <strong>{game.spec.runtime.type}</strong>
                 <p>
-                  {browserGame
-                    ? 'Browser preview only. It cannot create a synchronized live lobby.'
-                    : 'Content-addressed and replayable under the declared profile.'}
+                  {soloGame
+                    ? 'Runs on your device. Solo scores stay local and do not enter live competitions.'
+                    : browserGame
+                      ? 'Browser preview only. It cannot create a synchronized live lobby.'
+                      : 'Content-addressed and replayable under the declared profile.'}
                 </p>
               </article>
               <article>

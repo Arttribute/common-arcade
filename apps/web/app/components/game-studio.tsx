@@ -1,4 +1,5 @@
 'use client'
+import { supportsSoloPlay } from '../../lib/solo-play'
 import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
 import type {
   GameAttachment,
@@ -1976,6 +1977,11 @@ export function GameStudio({
                     <div className="studio-section-label">
                       <Upload size={13} /> Publication
                     </div>
+                    <p className="studio-help">
+                      {supportsSoloPlay(document)
+                        ? 'Solo game: players open it directly in their browser, with no sign-in or live lobby.'
+                        : 'Live game: players join a shared session. Games with one player get a direct solo player.'}
+                    </p>
                     <p className="studio-help" role="status">
                       <strong>
                         {publicationLoading
@@ -2005,8 +2011,8 @@ export function GameStudio({
                       <>
                         <p className="studio-help">
                           {publication.isPublished
-                            ? 'Visible in Discover and available for new sessions.'
-                            : 'Publish to make this game visible in Discover and available for new sessions.'}
+                            ? 'Visible in Discover and available to play.'
+                            : 'Publish to make this game visible in Discover and available to play.'}
                         </p>
                         {isOwner && publication.isPublished && (
                           <>
