@@ -1,4 +1,5 @@
 'use client'
+import Link from 'next/link'
 import { sessionFetch } from '../../lib/session-client'
 import { hostPaidSession } from '../../lib/paid-session'
 import { PaymentSummary } from './payment-disclosure'
@@ -21,6 +22,7 @@ export function MatchLauncher({
   releaseId,
   gameId,
   browserGame = false,
+  soloGame = false,
   remixing,
   license,
   paymentTerms,
@@ -31,6 +33,7 @@ export function MatchLauncher({
   releaseId: string
   gameId: string
   browserGame?: boolean
+  soloGame?: boolean
   remixing?: 'disabled' | 'allowed'
   license?: string
   paymentTerms?: GameMonetization
@@ -67,10 +70,11 @@ export function MatchLauncher({
     economy: EconomyConfig
   }>(undefined)
   useEffect(() => {
+    if (soloGame) return
     void sessionFetch('/api/auth/session')
       .then((response) => response.json())
       .then((session) => setSignedIn(Boolean(session.user)))
-  }, [])
+  }, [soloGame])
   async function openStudio() {
     setBusy(true)
     setError('')
@@ -161,6 +165,15 @@ export function MatchLauncher({
     }
   }
   const manifestUrl = `/api/arcade/v1/games/${gameId}`
+  if (soloGame)
+    return (
+      <Link
+        className="primary game-play-button"
+        href={`/play/solo/${encodeURIComponent(releaseId)}`}
+      >
+        <Play size={17} fill="currentColor" /> Play solo
+      </Link>
+    )
   if (browserGame)
     return (
       <div className="preview-game-actions">

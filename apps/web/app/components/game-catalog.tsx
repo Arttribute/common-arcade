@@ -25,6 +25,7 @@ export function GameCatalog({
       thumbnail: game.metadata.thumbnail || legacyGameCovers[game.metadata.id],
     },
   }))
+  const [players, setPlayers] = useState('all')
   const [paidOnly, setPaidOnly] = useState(initialPaidOnly)
   const [query, setQuery] = useState(''),
     [mode, setMode] = useState('all'),
@@ -32,6 +33,8 @@ export function GameCatalog({
   const filtered = games.filter(
     (g) =>
       (!paidOnly || offersPaidHosting(g)) &&
+      (players === 'all' ||
+        (players === 'solo' ? g.spec.seats.max === 1 : g.spec.seats.max > 1)) &&
       (mode === 'all' || g.spec.mode === mode) &&
       `${g.metadata.title} ${g.metadata.summary} ${g.metadata.tags.join(' ')}`
         .toLowerCase()
@@ -53,27 +56,31 @@ export function GameCatalog({
         description="New worlds, friendly rivals, and games made by people and agents."
       />
       <div className="catalog shell">
-        {!paidOnly && !query && mode === 'all' && featured.length > 0 && (
-          <section className="catalog-featured" aria-label="Featured games">
-            {featured.map((game) => (
-              <Link
-                key={game.metadata.id}
-                href={`/games/${game.metadata.id}`}
-                className="feature-game"
-              >
-                <GameArtwork
-                  title={game.metadata.title}
-                  src={game.metadata.thumbnail}
-                  mode={game.spec.mode}
-                />
-                <div>
-                  <h2>{game.metadata.title}</h2>
-                  <p>{game.metadata.summary}</p>
-                </div>
-              </Link>
-            ))}
-          </section>
-        )}
+        {!paidOnly &&
+          !query &&
+          mode === 'all' &&
+          players === 'all' &&
+          featured.length > 0 && (
+            <section className="catalog-featured" aria-label="Featured games">
+              {featured.map((game) => (
+                <Link
+                  key={game.metadata.id}
+                  href={`/games/${game.metadata.id}`}
+                  className="feature-game"
+                >
+                  <GameArtwork
+                    title={game.metadata.title}
+                    src={game.metadata.thumbnail}
+                    mode={game.spec.mode}
+                  />
+                  <div>
+                    <h2>{game.metadata.title}</h2>
+                    <p>{game.metadata.summary}</p>
+                  </div>
+                </Link>
+              ))}
+            </section>
+          )}
         <div className="catalog-toolbar">
           <label className="catalog-search">
             <Search size={16} aria-hidden />
@@ -107,6 +114,15 @@ export function GameCatalog({
                 </Tab>
               ))}
           </Tabs>
+          <Select
+            value={players}
+            onValueChange={setPlayers}
+            ariaLabel="Players"
+          >
+            <SelectOption value="all" title="All players" />
+            <SelectOption value="solo" title="Solo" />
+            <SelectOption value="multiplayer" title="Multiplayer" />
+          </Select>
           <Select value={order} onValueChange={setOrder} ariaLabel="Sort games">
             <SelectOption value="newest" title="Newest" />
             <SelectOption value="oldest" title="Oldest" />
@@ -150,7 +166,7 @@ export function GameCatalog({
                   {game.spec.seats.min === game.spec.seats.max
                     ? game.spec.seats.max
                     : `${game.spec.seats.min}–${game.spec.seats.max}`}{' '}
-                  players
+                  {game.spec.seats.max === 1 ? 'player · Solo' : 'players'}
                 </span>
               </div>
             </Link>
@@ -173,6 +189,7 @@ export function GameCatalog({
               <button
                 className="secondary"
                 onClick={() => {
+                  setPlayers('all')
                   setQuery('')
                   setMode('all')
                   setPaidOnly(false)
