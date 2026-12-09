@@ -1,4 +1,8 @@
 'use client'
+import {
+  defaultPreviewPlayers,
+  reconcilePreviewPlayers,
+} from '../../lib/preview-players'
 import { supportsSoloPlay } from '../../lib/solo-play'
 import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
 import type {
@@ -24,6 +28,11 @@ import {
   copilotSessionTitle,
   useProjectCopilot,
 } from './copilot-sessions'
+import {
+  CopilotComputer,
+  copilotSource,
+  type CopilotSource,
+} from './copilot-computer'
 import { AgentComputerPanel } from './agent-computer-panel'
 import { ThumbnailField } from './thumbnail-field'
 import { StudioCodeEditor } from './studio-code-editor'
@@ -312,7 +321,7 @@ export function GameStudio({
   }>()
   const [fullscreen, setFullscreen] = useState(false)
   const defaultBrowserControllers = useCallback((game: GameDocument) => {
-    const count = isBrowserGame(game) ? (game.play?.seats.default ?? 2) : 2
+    const count = defaultPreviewPlayers(game)
     return Array.from({ length: count }, (_, index): BrowserController => ({
       seatId: `seat-${index + 1}`,
       label: `Player ${index + 1}`,
@@ -630,6 +639,7 @@ export function GameStudio({
       sessionId?: string
       durationSeconds?: number
       activities?: CopilotActivity[]
+      source?: CopilotSource
     }[]
   >([])
   const copilot = useProjectCopilot(
@@ -990,21 +1000,18 @@ export function GameStudio({
     }
     const initialObservation = await waitForPreview(compiledRef)
     const declaredSeats = seatsFromObservation(initialObservation)
-    if (
-      declaredSeats.length > 0 &&
-      declaredSeats.length < browserControllers.length
-    )
-      throw new Error(
-        `The game bridge exposes ${declaredSeats.length} seats, but ${browserControllers.length} players are configured.`,
-      )
-    const configuredControllers = browserControllers.map((controller, index) =>
-      declaredSeats[index]
-        ? {
-            ...controller,
-            seatId: declaredSeats[index]!.id,
-            label: declaredSeats[index]!.label,
-          }
-        : controller,
+    const defaults = defaultBrowserControllers(p.document)
+    const configuredControllers = reconcilePreviewPlayers<BrowserController>(
+      browserControllers,
+      p.document,
+      (index) =>
+        defaults[index] ?? {
+          seatId: `seat-${index + 1}`,
+          label: `Player ${index + 1}`,
+          kind: 'human',
+          strategy: 'Human controlled.',
+        },
+      declaredSeats,
     )
     const controllers = await Promise.all(
       configuredControllers.map(async (controller) =>
@@ -1380,6 +1387,7 @@ export function GameStudio({
               sessionId: result.sessionId,
               durationSeconds: result.durationSeconds,
               activities: result.events,
+              source: copilotSource(latest),
             },
           ])
           setCopilotActivity([])
@@ -1513,6 +1521,36 @@ export function GameStudio({
   ])
   const title = project?.document.title ?? 'New game'
   const liveReadiness = useMemo(() => assessLiveReadiness(document), [document])
+  const previewPlayerLimits = isBrowserGame(document)
+    ? document.play?.seats
+    : undefined
+  useEffect(() => {
+    if (
+      !previewPlayerLimits ||
+      (browserRun && browserRun.revision === project?.revision)
+    )
+      return
+    if (browserRun) {
+      setBrowserRun(undefined)
+      setBrowserPlaying(false)
+    }
+    setBrowserControllers((current) => {
+      const defaults = defaultBrowserControllers(document)
+      const next = reconcilePreviewPlayers(
+        current,
+        document,
+        (index) => defaults[index]!,
+      )
+      return next.length === current.length ? current : next
+    })
+  }, [
+    previewPlayerLimits?.min,
+    previewPlayerLimits?.max,
+    previewPlayerLimits?.default,
+    project?.revision,
+    browserRun,
+    defaultBrowserControllers,
+  ])
   const sourceSize = useMemo(() => {
     if (!isBrowserGame(document)) return ''
     const bytes = document.files.reduce(
@@ -2967,23 +3005,13 @@ export function GameStudio({
                           {m.role === 'user' ? 'You' : 'Arcade Copilot'}
                         </small>
                         {m.activities?.length ? (
-                          <div className="studio-agent-activity">
-                            <span>
-                              {m.durationSeconds
-                                ? `Worked for ${m.durationSeconds}s`
-                                : `Used ${m.activities.length} ${m.activities.length === 1 ? 'tool' : 'tools'}`}
-                            </span>
-                            {m.activities.map((activity) => (
-                              <div key={activity.sequence}>
-                                {activity.status === 'running' ? (
-                                  <Loader2 size={12} className="spin" />
-                                ) : (
-                                  <Check size={12} />
-                                )}
-                                <span>{activity.label}</span>
-                              </div>
-                            ))}
-                          </div>
+                          <CopilotComputer
+                            activities={m.activities}
+                            source={m.source}
+                            durationSeconds={m.durationSeconds}
+                            onOpenCode={() => selectWorkspaceView('code')}
+                            onOpenComputer={() => setComputerOpen(true)}
+                          />
                         ) : null}
                         <p>{m.text}</p>
                         {m.role === 'assistant' && m.sessionId ? (
@@ -2998,27 +3026,27 @@ export function GameStudio({
                         ) : null}
                       </div>
                     ))}
-                    {busy === 'copilot' && (
-                      <div role="status">
+                    {(busy === 'copilot' || copilot.activeJobId) && (
+                      <div>
                         <div className="studio-thinking">
                           {elapsed > 4
                             ? `Worked for ${elapsed}s`
                             : 'Arcade Copilot is working…'}
                         </div>
-                        {copilotActivity.length ? (
-                          <div className="studio-agent-activity is-live">
-                            {copilotActivity.map((activity) => (
-                              <div key={activity.sequence}>
-                                {activity.status === 'running' ? (
-                                  <Loader2 size={12} className="spin" />
-                                ) : (
-                                  <Check size={12} />
-                                )}
-                                <span>{activity.label}</span>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
+                        <CopilotComputer
+                          activities={
+                            copilotActivity.length
+                              ? copilotActivity
+                              : copilot.activeJobId
+                                ? copilot.recoveredActivity
+                                : []
+                          }
+                          live
+                          projectId={project?.id}
+                          source={project ? copilotSource(project) : undefined}
+                          onOpenCode={() => selectWorkspaceView('code')}
+                          onOpenComputer={() => setComputerOpen(true)}
+                        />
                       </div>
                     )}
                   </div>

@@ -1,7 +1,7 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MessageSquare, ShieldCheck, Monitor, Check, X } from 'lucide-react'
-import { arcade, ArcadeApiError } from '../../lib/api'
+import { arcade, ArcadeApiError, type CopilotActivity } from '../../lib/api'
 import { errorMessage } from '../../lib/error-message'
 import { Select, SelectOption } from './ui/select'
 import { SwitchField } from './ui/switch'
@@ -40,6 +40,9 @@ export function useProjectCopilot(
   const [changes, setChanges] = useState<Change[]>([])
   const [loading, setLoading] = useState(true)
   const [activeJobId, setActiveJobId] = useState('')
+  const [recoveredActivity, setRecoveredActivity] = useState<CopilotActivity[]>(
+    [],
+  )
   const [recoveredRevision, setRecoveredRevision] = useState(0)
   const [error, setError] = useState('')
   const [jobError, setJobError] = useState('')
@@ -131,6 +134,7 @@ export function useProjectCopilot(
   useEffect(() => {
     setSessionId('')
     setActiveJobId('')
+    setRecoveredActivity([])
     setRecoveredRevision(0)
     messages.current([])
     setSessions([])
@@ -150,9 +154,11 @@ export function useProjectCopilot(
         const job = await arcade<{
           status: string
           projectRevision?: number
+          events?: CopilotActivity[]
           error?: string
         }>(`studio/copilot-jobs/${activeJobId}`)
         if (canceled || current !== generation.current) return
+        setRecoveredActivity(job.events ?? [])
         if (job.status === 'running') {
           timer = setTimeout(poll, 2000)
           return
@@ -222,6 +228,7 @@ export function useProjectCopilot(
       ),
     loading: loading || Boolean(activeJobId),
     activeJobId,
+    recoveredActivity,
     recoveredRevision,
     jobError,
     error,
