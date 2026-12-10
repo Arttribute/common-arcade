@@ -33,10 +33,14 @@ export function RemixButton({ releaseId }: { releaseId: string }) {
         signIn()
         return
       }
-      const project = await arcade<{ id: string }>(
-        `studio/releases/${encodeURIComponent(releaseId)}/fork`,
-        { copy: true },
-      )
+      const project = await arcade<{
+        id: string
+        forkedFrom?: { releaseId: string }
+      }>(`studio/releases/${encodeURIComponent(releaseId)}/fork`, {
+        copy: true,
+      })
+      if (project.forkedFrom?.releaseId !== releaseId)
+        throw new Error('Could not create a separate copy. Please try again.')
       router.push(`/studio/${encodeURIComponent(project.id)}`)
     } catch (cause) {
       if (cause instanceof ArcadeApiError && cause.status === 401) {

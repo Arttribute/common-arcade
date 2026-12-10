@@ -28,7 +28,7 @@ describe('upload ticket boundary', () => {
     const result = await POST(
       request({
         name: 'art.png',
-        size: 25 * 1024 * 1024,
+        size: 25_000_000,
         mimeType: 'image/png',
         ownerId: 'spoofed',
         url: 'https://attacker.example',
@@ -44,14 +44,14 @@ describe('upload ticket boundary', () => {
     expect(call[1].headers.Authorization).toBe('Bearer private-test-token')
     expect(JSON.parse(call[1].body)).toEqual({
       name: 'art.png',
-      size: 25 * 1024 * 1024,
+      size: 25_000_000,
       mimeType: 'image/png',
     })
     expect(result.headers.get('cache-control')).toBe('no-store')
   })
   it.each([
     null,
-    { name: 'big.png', size: 25 * 1024 * 1024 + 1 },
+    { name: 'big.png', size: 25_000_000 + 1 },
     { name: 'x', size: 0 },
   ])('rejects invalid or oversized metadata', async (body) => {
     const fetcher = vi.fn()
