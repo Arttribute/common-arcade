@@ -2015,6 +2015,34 @@ export function GameStudio({
                     <div className="studio-section-label">
                       <Upload size={13} /> Publication
                     </div>
+                    <div className="studio-publishing-actions">
+                      {canEdit && (
+                        <Button
+                          disabled={!!busy || !dirty}
+                          onClick={() =>
+                            void task('save', async () => {
+                              await save()
+                              setNotice('Revision saved.')
+                            })
+                          }
+                        >
+                          <Save size={14} />{' '}
+                          {busy === 'save' ? 'Saving…' : 'Save draft'}
+                        </Button>
+                      )}
+                      {isOwner && (
+                        <Button
+                          variant="primary"
+                          disabled={!!busy || !liveReadiness.liveReady}
+                          onClick={() => void task('publish', publish)}
+                        >
+                          <Upload size={14} />{' '}
+                          {busy === 'publish'
+                            ? 'Publishing…'
+                            : 'Save & publish'}
+                        </Button>
+                      )}
+                    </div>
                     <p className="studio-help">
                       {supportsSoloPlay(document)
                         ? 'Solo game: players open it directly in their browser, with no sign-in or live lobby.'
