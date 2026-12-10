@@ -443,7 +443,7 @@ export function CopilotReview({
                 {change.tool === 'arcade_publish_game'
                   ? 'Publish game'
                   : change.tool === 'arcade_generate_asset'
-                    ? 'Create artwork'
+                    ? 'Artwork'
                     : 'Game change'}
               </span>
               <small title={`Revision ${change.baseRevision}`}>

@@ -400,6 +400,14 @@ main.arcade:has(> .app-sidebar.is-collapsed) {
   color: var(--ink-subtle);
   font-size: 10px;
 }
+@media (max-width: 600px) {
+  .copilot-change-toggle small {
+    display: none;
+  }
+  .copilot-change-toggle {
+    padding-inline: 4px;
+  }
+}
 .copilot-change-actions {
   display: flex;
   flex-shrink: 0;
