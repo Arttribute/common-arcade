@@ -81,6 +81,44 @@ function button(label: string) {
 }
 
 describe('manual proposal decisions', () => {
+  it('keeps decision buttons visible while long proposal details are collapsed', async () => {
+    await render(false, {
+      ...pending,
+      args: { files: [{ path: 'game.js', content: 'game code'.repeat(1000) }] },
+    })
+    const toggle =
+      container.querySelector<HTMLButtonElement>('[aria-expanded]')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('pre')).toBeNull()
+    expect(button('Approve').closest('[hidden], details')).toBeNull()
+    expect(button('Reject').closest('[hidden], details')).toBeNull()
+    await act(async () => toggle.click())
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('pre')?.textContent).toContain('game.js')
+    expect(button('Approve').disabled).toBe(false)
+    await act(async () => toggle.click())
+    expect(container.querySelector('pre')).toBeNull()
+    expect(arcade).not.toHaveBeenCalled()
+  })
+  it('discloses image generation cost before approval without opening details', async () => {
+    await render(false, {
+      ...pending,
+      tool: 'arcade_generate_asset',
+      args: { prompt: 'A blue sky with soft clouds.' },
+    })
+    expect(container.textContent).toContain(
+      'Creates one image using Commons credits.',
+    )
+    expect(container.querySelector('pre')).toBeNull()
+    expect(button('Create image').disabled).toBe(false)
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-expanded]')!.click(),
+    )
+    expect(container.querySelector('pre')?.textContent).toBe(
+      'A blue sky with soft clouds.',
+    )
+    expect(arcade).not.toHaveBeenCalled()
+  })
   it('approves once, reloads the saved game, and removes the pending card', async () => {
     vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })
     await render()
@@ -95,7 +133,7 @@ describe('manual proposal decisions', () => {
       {},
     )
     expect(onApplied).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('details')).toBeNull()
+    expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.textContent).toContain('Change approved and saved.')
     expect(onReviewing).toHaveBeenLastCalledWith(false)
   })
@@ -110,7 +148,7 @@ describe('manual proposal decisions', () => {
       {},
     )
     expect(onApplied).not.toHaveBeenCalled()
-    expect(container.querySelector('details')).toBeNull()
+    expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.textContent).toContain('Proposal rejected.')
   })
   it('shows legacy validation errors, disables failed approval, and permits rejection', async () => {
@@ -132,7 +170,7 @@ describe('manual proposal decisions', () => {
     expect(onApplied).not.toHaveBeenCalled()
     vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'rejected' })
     await act(async () => button('Reject').click())
-    expect(container.querySelector('details')).toBeNull()
+    expect(container.querySelector('.copilot-change')).toBeNull()
   })
   it('preserves a pending proposal and unlocks its buttons after a request failure', async () => {
     vi.mocked(arcade).mockRejectedValue(
@@ -153,7 +191,7 @@ describe('manual proposal decisions', () => {
     await render()
     await act(async () => button('Approve').click())
     expect(onApplied).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('details')).toBeNull()
+    expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.textContent).toContain('Change approved and saved.')
     expect(container.textContent).toContain('Could not refresh history.')
   })

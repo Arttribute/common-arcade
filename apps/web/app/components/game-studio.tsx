@@ -2936,42 +2936,6 @@ export function GameStudio({
                   <p className="copilot-session-name" title="Open conversation">
                     {copilotSessionTitle(copilot)}
                   </p>
-                  <CopilotReview
-                    copilot={copilot}
-                    projectId={projectId}
-                    busy={!!busy}
-                    dirty={dirty}
-                    onReviewing={(reviewing) => {
-                      if (reviewing)
-                        approvalDraft.current = currentDraft.current
-                      setBusy(reviewing ? 'approval' : '')
-                    }}
-                    onApplied={async () => {
-                      setPublicationRefresh((value) => value + 1)
-                      const latest = await arcade<StudioProject>(
-                        `projects/${projectId}`,
-                      )
-                      setProject(latest)
-                      if (latest.revision === project?.revision) {
-                        setNotice('Change saved.')
-                        return
-                      }
-                      if (
-                        currentDraft.current.document ===
-                          approvalDraft.current.document &&
-                        currentDraft.current.source ===
-                          approvalDraft.current.source
-                      ) {
-                        setDocument(latest.document)
-                        setSource(JSON.stringify(latest.document, null, 2))
-                        setPreviewKey((key) => key + 1)
-                        setNotice(`Saved revision ${latest.revision}.`)
-                      } else
-                        setNotice(
-                          `Revision ${latest.revision} was saved. Your unsaved local edits have been kept; review them before saving.`,
-                        )
-                    }}
-                  />
                   <div className="studio-conversation">
                     {messages.length === 0 && (
                       <div className="studio-copilot-welcome">
@@ -3238,6 +3202,40 @@ export function GameStudio({
                 <Minimize2 size={14} />
               </button>
             </div>
+            <CopilotReview
+              copilot={copilot}
+              projectId={projectId}
+              busy={!!busy}
+              dirty={dirty}
+              onReviewing={(reviewing) => {
+                if (reviewing) approvalDraft.current = currentDraft.current
+                setBusy(reviewing ? 'approval' : '')
+              }}
+              onApplied={async () => {
+                setPublicationRefresh((value) => value + 1)
+                const latest = await arcade<StudioProject>(
+                  `projects/${projectId}`,
+                )
+                setProject(latest)
+                if (latest.revision === project?.revision) {
+                  setNotice('Change saved.')
+                  return
+                }
+                if (
+                  currentDraft.current.document ===
+                    approvalDraft.current.document &&
+                  currentDraft.current.source === approvalDraft.current.source
+                ) {
+                  setDocument(latest.document)
+                  setSource(JSON.stringify(latest.document, null, 2))
+                  setPreviewKey((key) => key + 1)
+                  setNotice(`Saved revision ${latest.revision}.`)
+                } else
+                  setNotice(
+                    `Revision ${latest.revision} was saved. Your unsaved local edits have been kept; review them before saving.`,
+                  )
+              }}
+            />
             <ArcadeComposer
               value={prompt}
               onChange={setPrompt}
