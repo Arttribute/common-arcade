@@ -136,7 +136,7 @@ export function StudioAssetActions({
           {dragging
             ? 'Drop files to add them'
             : empty
-              ? 'Or drop files here. Images and sounds, up to 4 MB each.'
+              ? 'Or drop files here. Images and sounds, up to 25 MB each.'
               : 'Or drop images and sounds here.'}
         </small>
       </div>

@@ -1,4 +1,4 @@
-import { sessionFetch } from './session-client'
+import { uploadCommonsFile } from './file-upload'
 import { arcade } from './api'
 import type { GameAsset } from './game-assets'
 
@@ -15,19 +15,7 @@ export async function uploadGameAssets(
     try {
       if (!/\.(png|jpe?g|webp|mp3|wav|ogg)$/i.test(file.name))
         throw new Error('Choose a PNG, JPG, WebP, MP3, WAV or Ogg file.')
-      if (file.size > 4 * 1024 * 1024)
-        throw new Error('Files must be 4 MB or smaller.')
-      const form = new FormData()
-      form.append('files', file)
-      const response = await sessionFetch('/api/files/upload', {
-        method: 'POST',
-        body: form,
-      })
-      const result = await response.json()
-      if (!response.ok)
-        throw new Error(result.detail ?? result.message ?? 'Upload failed.')
-      const uploaded = (result.data ?? result)[0]
-      if (!uploaded?.fileId) throw new Error('Upload did not return a file.')
+      const uploaded = await uploadCommonsFile(file)
       const asset = await arcade<GameAsset>(`projects/${projectId}/assets`, {
         fileId: uploaded.fileId,
         role: /\.(mp3|wav|ogg)$/i.test(file.name) ? 'sound' : 'other',

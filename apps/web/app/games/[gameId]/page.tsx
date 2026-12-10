@@ -20,11 +20,15 @@ import {
   assessLiveReadiness,
   type StudioRelease,
 } from '@common-arcade/studio'
-import type { GameManifest } from '@common-arcade/protocol'
+import {
+  GAME_REMIX_EXTENSION,
+  type GameManifest,
+} from '@common-arcade/protocol'
 import { notFound } from 'next/navigation'
 import { paidHostingUnavailable } from '../../../lib/host-payments'
 import { supportsSoloPlay } from '../../../lib/solo-play'
 import { MatchLauncher } from '../../components/match-launcher'
+import { RemixButton } from '../../components/remix-button'
 
 export const dynamic = 'force-dynamic'
 
@@ -72,6 +76,15 @@ export default async function GamePage({
       ? 'This release needs a supported live game runtime before it can host paid matches.'
       : undefined)
   const paidMatchSupported = !paymentUnavailableReason
+  const remixConfig = customRelease?.manifest.spec.extensions?.find(
+    (extension) => extension.id === GAME_REMIX_EXTENSION,
+  )?.config
+  const sourceReleaseId =
+    remixConfig &&
+    typeof remixConfig === 'object' &&
+    !Array.isArray(remixConfig)
+      ? remixConfig.sourceReleaseId
+      : undefined
   return (
     <main className="arcade game-store-page" id="main">
       <div className="game-store-layout">
@@ -110,18 +123,23 @@ export default async function GamePage({
                     : 'Play with friends & agents'}
               </span>
             </div>
-            <MatchLauncher
-              releaseId={releaseId}
-              gameId={gameId}
-              browserGame={browserGame}
-              soloGame={soloGame}
-              remixing={customRelease?.distribution?.remixing}
-              license={customRelease?.distribution?.license}
-              paymentTerms={document.monetization}
-              paidMatchSupported={paidMatchSupported}
-              gameMode={game.spec.mode}
-              paymentUnavailableReason={paymentUnavailableReason}
-            />
+            <div className="game-store-buttons">
+              <MatchLauncher
+                releaseId={releaseId}
+                gameId={gameId}
+                browserGame={browserGame}
+                soloGame={soloGame}
+                remixing={customRelease?.distribution?.remixing}
+                license={customRelease?.distribution?.license}
+                paymentTerms={document.monetization}
+                paidMatchSupported={paidMatchSupported}
+                gameMode={game.spec.mode}
+                paymentUnavailableReason={paymentUnavailableReason}
+              />
+              {customRelease?.distribution?.remixing === 'allowed' && (
+                <RemixButton releaseId={releaseId} />
+              )}
+            </div>
           </div>
         </aside>
         <article className="game-store-story">
@@ -324,6 +342,15 @@ export default async function GamePage({
             </section>
           </details>
           <footer className="game-store-footer">
+            {typeof sourceReleaseId === 'string' && (
+              <p>
+                Remixed from a{' '}
+                <Link href={`/remix/${encodeURIComponent(sourceReleaseId)}`}>
+                  published game
+                </Link>
+                .
+              </p>
+            )}
             Version {game.metadata.version}
             {customRelease?.distribution?.license
               ? ` · ${customRelease.distribution.license}`

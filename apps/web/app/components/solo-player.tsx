@@ -4,15 +4,18 @@ import Link from 'next/link'
 import { useRef, useState } from 'react'
 import { ArrowLeft, Expand, Gamepad2, RotateCcw } from 'lucide-react'
 import './solo-player.css'
+import { RemixButton } from './remix-button'
 
 export function SoloPlayer({
   title,
   gameId,
   html,
+  remixReleaseId,
 }: {
   title: string
   gameId: string
   html: string
+  remixReleaseId?: string
 }) {
   const [round, setRound] = useState(0)
   const [notice, setNotice] = useState('')
@@ -41,6 +44,7 @@ export function SoloPlayer({
           <Gamepad2 size={14} /> Solo
         </span>
         <div className="solo-player-controls">
+          {remixReleaseId && <RemixButton releaseId={remixReleaseId} />}
           <button
             onClick={() => setRound((value) => value + 1)}
             title="Restart game"

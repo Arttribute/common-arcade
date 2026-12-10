@@ -31,8 +31,14 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(
-      async () =>
-        new Response(JSON.stringify({ data: [{ fileId: 'owned_pip' }] })),
+      async (url) =>
+        new Response(
+          JSON.stringify(
+            url === '/api/files/upload-ticket'
+              ? { data: { url: 'https://files.example/upload' } }
+              : { data: [{ fileId: 'owned_pip' }] },
+          ),
+        ),
     ),
   )
   vi.stubGlobal('URL', {
