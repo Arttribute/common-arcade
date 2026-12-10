@@ -326,28 +326,138 @@ main.arcade:has(> .app-sidebar.is-collapsed) {
   border-radius: var(--radius-sm);
   color: var(--ink-muted);
 }
-.copilot-error {
-  padding: 8px 12px;
-}
-.copilot-change {
-  margin: 8px 12px;
-  padding: 10px;
-  border: 1px solid var(--accent-line);
-  border-radius: var(--radius-md);
-  background: var(--accent-wash);
-  font-size: 12px;
+.copilot-review {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  max-height: min(30dvh, 280px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0 12px 8px;
   flex-shrink: 0;
 }
-.copilot-change pre {
-  max-height: 240px;
-  overflow: auto;
-  white-space: pre;
-  background: var(--paper);
-  font-size: 11px;
-  padding: 8px;
+.copilot-review .copilot-error,
+.copilot-review-status {
+  margin: 0;
+  padding: 6px 2px;
+  font-size: 12px;
+  line-height: 1.5;
 }
-.copilot-change .actions {
-  margin-top: 8px;
+.copilot-review-status {
+  color: var(--ink-muted);
+}
+.copilot-change {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  font-size: 12px;
+}
+.copilot-change-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+}
+.copilot-change-toggle,
+.copilot-change-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.copilot-change-toggle {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+  text-align: left;
+  color: var(--ink);
+}
+.copilot-change-toggle span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.copilot-change-toggle svg {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  transition: transform 120ms ease;
+}
+.copilot-change-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.copilot-change-toggle small {
+  flex-shrink: 0;
+  color: var(--ink-subtle);
+  font-size: 10px;
+}
+@media (max-width: 600px) {
+  .copilot-change-toggle small {
+    display: none;
+  }
+  .copilot-change-toggle {
+    padding-inline: 4px;
+  }
+}
+.copilot-change-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.copilot-change-actions .copilot-change-approve {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 500;
+}
+.copilot-change-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.copilot-change-toggle:hover,
+.copilot-change-actions button:hover:not(:disabled) {
+  background: var(--sunken);
+  color: var(--ink);
+}
+.copilot-change-actions .copilot-change-approve:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+  opacity: 0.85;
+}
+.copilot-change-toggle:focus-visible,
+.copilot-change-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.copilot-change .copilot-change-note {
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.copilot-change .copilot-change-note.error-text {
+  color: var(--danger);
+}
+.copilot-change .copilot-change-details {
+  max-height: min(20dvh, 160px);
+  overflow: auto;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--sunken);
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 10px;
 }
 .studio-copilot {
   overflow: auto;
