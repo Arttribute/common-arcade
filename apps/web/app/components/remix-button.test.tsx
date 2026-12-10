@@ -29,7 +29,10 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 it('requests an independent copy even for the source owner, then opens the new project', async () => {
-  vi.mocked(arcade).mockResolvedValue({ id: 'prj_copy' })
+  vi.mocked(arcade).mockResolvedValue({
+    id: 'prj_copy',
+    forkedFrom: { releaseId: 'rel_source' },
+  })
   await act(async () => root.render(<RemixButton releaseId="rel_source" />))
   await act(async () => {
     host.querySelector('button')!.click()
@@ -44,7 +47,10 @@ it('requests an independent copy even for the source owner, then opens the new p
 it('shows permission errors and allows retry without navigating to a broken project', async () => {
   vi.mocked(arcade)
     .mockRejectedValueOnce(new Error('The creator has not enabled remixes.'))
-    .mockResolvedValueOnce({ id: 'prj_copy' })
+    .mockResolvedValueOnce({
+      id: 'prj_copy',
+      forkedFrom: { releaseId: 'rel_source' },
+    })
   await act(async () => root.render(<RemixButton releaseId="rel_source" />))
   await act(async () => host.querySelector('button')!.click())
   expect(host.querySelector('[role="alert"]')!.textContent).toContain(
