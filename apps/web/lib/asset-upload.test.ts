@@ -11,8 +11,14 @@ describe('direct project uploads', () => {
   it('saves uploads immediately, assigns sound roles and never runs Copilot', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(
+        response({ data: { url: 'https://files.example/pip' } }),
+      )
       .mockResolvedValueOnce(response({ data: [{ fileId: 'pip' }] }))
       .mockResolvedValueOnce(response({ id: 'pip-asset' }))
+      .mockResolvedValueOnce(
+        response({ data: { url: 'https://files.example/song' } }),
+      )
       .mockResolvedValueOnce(response({ data: [{ fileId: 'song' }] }))
       .mockResolvedValueOnce(response({ id: 'song-asset' }))
     vi.stubGlobal('fetch', fetcher)
@@ -23,16 +29,18 @@ describe('direct project uploads', () => {
       added,
     )
     expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
-      '/api/files/upload',
+      '/api/files/upload-ticket',
+      'https://files.example/pip',
       '/api/arcade/v1/projects/project/assets',
-      '/api/files/upload',
+      '/api/files/upload-ticket',
+      'https://files.example/song',
       '/api/arcade/v1/projects/project/assets',
     ])
-    expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toEqual({
+    expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({
       fileId: 'pip',
       role: 'other',
     })
-    expect(JSON.parse(fetcher.mock.calls[3]![1].body)).toEqual({
+    expect(JSON.parse(fetcher.mock.calls[5]![1].body)).toEqual({
       fileId: 'song',
       role: 'sound',
     })
@@ -45,20 +53,23 @@ describe('direct project uploads', () => {
     const fetcher = vi.fn()
     vi.stubGlobal('fetch', fetcher)
     const large = new File(['x'], 'Large.png')
-    Object.defineProperty(large, 'size', { value: 4 * 1024 * 1024 + 1 })
+    Object.defineProperty(large, 'size', { value: 25 * 1024 * 1024 + 1 })
     await expect(
       uploadGameAssets(
         'project',
         [large, new File(['svg'], 'script.svg')],
         vi.fn(),
       ),
-    ).rejects.toThrow(/4 MB[\s\S]*PNG/)
+    ).rejects.toThrow(/25 MB[\s\S]*PNG/)
     expect(fetcher).not.toHaveBeenCalled()
   })
   it('keeps successful files when another file fails and reports that failure', async () => {
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(response({ detail: 'Storage unavailable' }, 503))
+      .mockResolvedValueOnce(
+        response({ data: { url: 'https://files.example/ok' } }),
+      )
       .mockResolvedValueOnce(response({ data: [{ fileId: 'ok' }] }))
       .mockResolvedValueOnce(response({ id: 'saved' }))
     vi.stubGlobal('fetch', fetcher)

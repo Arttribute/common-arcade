@@ -74,6 +74,49 @@ async function setup() {
   }
 }
 describe('durable game assets', () => {
+  it('imports a full 25 MB original and rejects a larger streamed body', async () => {
+    const { assets, fetch, blobs } = await setup()
+    const bytes = Buffer.alloc(25 * 1024 * 1024)
+    png.copy(bytes)
+    fetch.mockResolvedValueOnce(new Response(bytes))
+    const asset = await assets.importFile(
+      creator,
+      'prj_one',
+      'large',
+      'background',
+    )
+    expect(asset.sizeBytes).toBe(bytes.length)
+    expect(
+      Buffer.from((await assets.content(asset.id)).bytes!).equals(bytes),
+    ).toBe(true)
+    fetch.mockResolvedValueOnce(
+      new Response(Buffer.concat([bytes, Buffer.from('x')])),
+    )
+    await expect(
+      assets.importFile(creator, 'prj_one', 'oversized-stream', 'background'),
+    ).rejects.toThrow('25 MB')
+    expect(blobs.put).toHaveBeenCalledTimes(1)
+  })
+  it('copies only published asset references, including detached originals, without duplicating bytes', async () => {
+    const { assets, blobs, fetch } = await setup()
+    const published = await assets.importFile(
+      creator,
+      'prj_one',
+      'published',
+      'character',
+    )
+    const extra = Buffer.concat([png, Buffer.from('different bytes')])
+    fetch.mockResolvedValueOnce(new Response(extra))
+    await assets.importFile(creator, 'prj_one', 'unpublished', 'background')
+    await assets.detach(creator, 'prj_one', published.id)
+    await assets.copyPublished(creator, 'prj_two', 'prj_one', {
+      files: [{ path: 'index.html', content: `<img src="${published.url}">` }],
+    })
+    expect(await assets.list(creator, 'prj_two')).toEqual([published])
+    expect(blobs.put).toHaveBeenCalledTimes(2)
+    await assets.detach(creator, 'prj_two', published.id)
+    expect((await assets.content(published.id)).bytes).toEqual(png)
+  })
   it('imports the owned original once, reuses its bytes across projects and keeps public URLs stable', async () => {
     const { assets, blobs, request } = await setup()
     const a = await assets.importFile(
@@ -152,12 +195,12 @@ describe('durable game assets', () => {
     ).rejects.toThrow('Game assets support')
     fetch.mockResolvedValueOnce(
       new Response(png, {
-        headers: { 'content-length': String(9 * 1024 * 1024) },
+        headers: { 'content-length': String(25 * 1024 * 1024 + 1) },
       }),
     )
     await expect(
       assets.importFile(creator, 'prj_one', 'huge', 'background'),
-    ).rejects.toThrow('8 MB')
+    ).rejects.toThrow('25 MB')
     expect(blobs.put).not.toHaveBeenCalled()
   })
   it('recognises sound by its bytes and rejects HTML disguised as PNG', () => {

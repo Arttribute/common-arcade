@@ -34,6 +34,9 @@ export default async function SoloGamePage({ params }: Props) {
       <SoloPlayer
         title={release.document.title}
         gameId={release.manifest.metadata.id}
+        remixReleaseId={
+          release.distribution?.remixing === 'allowed' ? release.id : undefined
+        }
         html={compilePresentation(release.document, undefined, true, {
           managedPreview: true,
         })}

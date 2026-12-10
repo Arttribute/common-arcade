@@ -187,13 +187,99 @@ describe('hosted Studio boundary', () => {
       },
     })
   })
-  it('keeps published source immutable when its creator disables remixes', async () => {
+  it('makes a separate owner copy when requested and preserves legacy open-in-Studio behaviour', async () => {
     const { app } = setup()
     const original = await (
       await app.request('/v1/projects', {
         method: 'POST',
         headers,
         body: JSON.stringify({ document: starterDocument }),
+      })
+    ).json()
+    const release = await (
+      await app.request(`/v1/projects/${original.id}/publish`, {
+        method: 'POST',
+        headers: { ...headers, 'If-Match': '1' },
+        body: '{}',
+      })
+    ).json()
+    const legacy = await (
+      await app.request(`/v1/studio/releases/${release.id}/fork`, {
+        method: 'POST',
+        headers,
+        body: '{}',
+      })
+    ).json()
+    expect(legacy.id).toBe(original.id)
+    const copied = await app.request(`/v1/studio/releases/${release.id}/fork`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ copy: true }),
+    })
+    expect(copied.status).toBe(201)
+    const remix = await copied.json()
+    expect(remix.id).not.toBe(original.id)
+    expect(remix.document).toEqual(original.document)
+    expect(remix.forkedFrom).toMatchObject({
+      releaseId: release.id,
+      originalCreatorId: 'creator_one',
+    })
+    const source = await (
+      await app.request(`/v1/projects/${original.id}`, { headers })
+    ).json()
+    expect(source).toMatchObject({
+      id: original.id,
+      revision: original.revision,
+      document: original.document,
+      digest: original.digest,
+    })
+  })
+  it('does not let a collaborator copy a restricted release into their own account', async () => {
+    const { app } = setup()
+    const original = await (
+      await app.request('/v1/projects', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          document: { ...starterDocument, distribution: undefined },
+        }),
+      })
+    ).json()
+    await app.request(`/v1/projects/${original.id}/collaborators`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        collaborators: [{ actorId: 'challenger', permissions: ['edit'] }],
+      }),
+    })
+    const release = await (
+      await app.request(`/v1/projects/${original.id}/publish`, {
+        method: 'POST',
+        headers: { ...headers, 'If-Match': '1' },
+        body: '{}',
+      })
+    ).json()
+    const copied = await app.request(`/v1/studio/releases/${release.id}/fork`, {
+      method: 'POST',
+      headers: { ...headers, Authorization: 'Bearer local:challenger' },
+      body: JSON.stringify({ copy: true }),
+    })
+    expect(copied.status).toBe(403)
+    const ownCopy = await app.request(
+      `/v1/studio/releases/${release.id}/fork`,
+      { method: 'POST', headers, body: JSON.stringify({ copy: true }) },
+    )
+    expect(ownCopy.status).toBe(201)
+  })
+  it('keeps published source immutable when its creator disables remixes', async () => {
+    const { app } = setup()
+    const original = await (
+      await app.request('/v1/projects', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          document: { ...starterDocument, distribution: undefined },
+        }),
       })
     ).json()
     const release = await (

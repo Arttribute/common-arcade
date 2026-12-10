@@ -105,9 +105,9 @@ export class S3AssetBlobs implements AssetBlobs {
     )
   }
 }
-// Generated artwork can exceed the composer's 4 MB upload limit. Object-store
-// delivery keeps these bytes out of Lambda and Vercel response bodies.
-const MAX_BYTES = 8 * 1024 * 1024
+// Upload tickets send originals directly to Commons. Object-store delivery
+// keeps these bytes out of Lambda and Vercel response bodies.
+const MAX_BYTES = 25 * 1024 * 1024
 export function gameAssetMime(bytes: Uint8Array) {
   const b = Buffer.from(bytes)
   if (b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
@@ -141,7 +141,7 @@ async function downloadAsset(url: string) {
     signal: AbortSignal.timeout(30000),
   })
   if (!r.ok || Number(r.headers.get('content-length') || 0) > MAX_BYTES)
-    throw new Error('Could not load an asset under 8 MB.')
+    throw new Error('Could not load an asset up to 25 MB.')
   const reader = r.body?.getReader()
   if (!reader) throw new Error('Asset is empty.')
   const parts: Uint8Array[] = []
@@ -151,7 +151,8 @@ async function downloadAsset(url: string) {
       const next = await reader.read()
       if (next.done) break
       size += next.value.byteLength
-      if (size > MAX_BYTES) throw new Error('Game assets must be under 8 MB.')
+      if (size > MAX_BYTES)
+        throw new Error('Game assets must be 25 MB or smaller.')
       parts.push(next.value)
     }
   } finally {
@@ -261,6 +262,22 @@ export function createGameAssets(
         a.version,
       )
     // Bytes remain immutable for saved and published revisions that reference them.
+  }
+  /** Called only after the release's remix permission has been checked. Copy
+   * links to immutable published bytes, never the source's unpublished assets. */
+  async function copyPublished(
+    p: Principal,
+    projectId: string,
+    sourceProjectId: string,
+    document: unknown,
+  ) {
+    const source = JSON.stringify(document)
+    for (const asset of await store.list<ProjectAsset>(
+      `game-assets:${sourceProjectId}`,
+    )) {
+      if (source.includes(url(asset.id)))
+        await attach(p, projectId, asset, asset.role)
+    }
   }
   async function validateUsage(
     p: Principal,
@@ -459,5 +476,13 @@ export function createGameAssets(
         }
       : { bytes: await blobs.get(a.objectKey), mimeType: a.mimeType }
   }
-  return { list, importFile, detach, validateUsage, generate, content }
+  return {
+    list,
+    importFile,
+    detach,
+    copyPublished,
+    validateUsage,
+    generate,
+    content,
+  }
 }
