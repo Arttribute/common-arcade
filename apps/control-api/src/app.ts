@@ -1315,6 +1315,23 @@ function openApiDocument(serverUrl: string) {
         post: {
           summary:
             'Open an owned project or create a permitted attributed remix',
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    copy: {
+                      type: 'boolean',
+                      description:
+                        'Create a separate editable copy, including for the owner. Published assets and source credit are retained.',
+                    },
+                  },
+                },
+              },
+            },
+          },
         },
       },
       '/v1/commons/agents': {

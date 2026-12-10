@@ -1,0 +1,23 @@
+.game-remix-action {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+.game-remix-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+.game-remix-action .error-text {
+  margin: 0;
+  font-size: 12px;
+  max-width: 280px;
+}
+.game-store-action-shelf > .game-remix-action {
+  width: 100%;
+}
+.game-store-action-shelf .game-remix-button {
+  width: 100%;
+}

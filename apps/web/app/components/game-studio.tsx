@@ -2108,6 +2108,21 @@ export function GameStudio({
                     <Share2 size={13} />
                     Publishing & remixes
                   </div>
+                  {project?.forkedFrom && (
+                    <p className="studio-help">
+                      Remixed from a{' '}
+                      <a
+                        href={`/remix/${encodeURIComponent(project.forkedFrom.releaseId)}`}
+                      >
+                        published game
+                      </a>
+                      . Source credit is kept when you publish.
+                    </p>
+                  )}
+                  <p className="studio-help">
+                    Allow others to start with an attributed copy of your
+                    published game. You can turn remixing off before publishing.
+                  </p>
                   <Field label="License">
                     <Select
                       ariaLabel="License"

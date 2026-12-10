@@ -20,6 +20,20 @@ Use `arcade init game.json` for a live-ready starting point, or
 
 ## Creating and revising
 
+Studio accepts files up to **25 MB each**, both in chat and in **Project assets**.
+Upload artwork or sound directly, or attach a reference for the copilot. Originals
+upload securely to Commons without passing through the web function.
+
+Choose **Remix game** on a published game or its solo player to create an editable
+copy in your own workspace. Published artwork, sound and source credit carry over;
+unpublished assets and chat history stay with the source project. New Studio games
+allow attributed, noncommercial remixes by default. Change this under
+**Publishing & remixes** before publishing. Existing releases keep their chosen permissions.
+
+API clients use `POST /v1/studio/releases/{id}/fork` with `{ "copy": true }` to
+request a separate copy, including when they own the original. Omitting `copy`
+keeps the existing behavior of opening a project the caller already has access to.
+
 ```json
 {
   "kind": "browser",

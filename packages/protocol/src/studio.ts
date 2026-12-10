@@ -350,6 +350,7 @@ export const emptyBrowserDocument: BrowserGameDocument = {
   kind: 'browser',
   title: 'Untitled game',
   description: '',
+  distribution: { ...defaultGameDistribution, remixing: 'allowed' },
   entryFile: 'index.html',
   play: {
     mode: 'turn-based',
@@ -368,6 +369,7 @@ export const emptyBrowserDocument: BrowserGameDocument = {
 export const exampleDocument: BrowserGameDocument = {
   kind: 'browser',
   title: 'Signal Relay',
+  distribution: { ...defaultGameDistribution, remixing: 'allowed' },
   description:
     'Send five signals together. A small cooperative example with authoritative state and per-seat feedback.',
   entryFile: 'index.html',
@@ -402,6 +404,7 @@ export const exampleDocument: BrowserGameDocument = {
 }
 export const starterDocument: GridGameDocument = {
   title: 'Three in a row',
+  distribution: { ...defaultGameDistribution, remixing: 'allowed' },
   description:
     'Take turns. Find your line. A small game with room for a clever opponent.',
   boardSize: 3,

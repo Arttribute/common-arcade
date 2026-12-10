@@ -6,6 +6,7 @@ import type { GameAttachment, GameAssetRole } from '../../lib/game-assets'
 import { ChatComposer } from './chat-composer'
 import { AgentSelect } from './agent-select'
 import { arcade } from '../../lib/api'
+import { MAX_FILE_UPLOAD_BYTES, uploadCommonsFile } from '../../lib/file-upload'
 
 export type CommonsAgent = {
   agentId: string
@@ -167,8 +168,8 @@ export function ArcadeComposer({
   async function upload(files: File[]) {
     setError('')
     for (const file of files) {
-      if (file.size > 4 * 1024 * 1024) {
-        setError(`${file.name} exceeds the 4 MB attachment limit.`)
+      if (file.size > MAX_FILE_UPLOAD_BYTES) {
+        setError(`${file.name} exceeds the 25 MB attachment limit.`)
         continue
       }
       const id = crypto.randomUUID()
@@ -200,19 +201,9 @@ export function ArcadeComposer({
         },
       ])
       try {
-        const form = new FormData()
-        form.set('agentId', identity.copilotId)
-        form.append('files', file)
-        const response = await sessionFetch('/api/files/upload', {
-          method: 'POST',
-          body: form,
+        const uploaded = await uploadCommonsFile(file, {
+          agentId: identity.copilotId,
         })
-        const result = await response.json()
-        if (!response.ok)
-          throw new Error(result.detail ?? result.message ?? 'Upload failed.')
-        const uploaded = (result.data ?? result)[0]
-        if (!uploaded?.fileId)
-          throw new Error('Upload did not return a file reference.')
         setAttachments((all) =>
           all.map((a) =>
             a.id === id

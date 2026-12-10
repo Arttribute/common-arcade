@@ -927,15 +927,20 @@ export function createStudioApi(
     )
     const record = await store.get<ReleaseRecord>('releases', c.req.param('id'))
     if (!record) return c.json({ error: 'Release not found' }, 404)
+    const body = await c.req.text()
+    const input = z
+      .object({ copy: z.boolean().optional() })
+      .strict()
+      .parse(body ? JSON.parse(body) : {})
     const original = await projectAccess(
       store,
       p.id,
       record.release.projectId,
       'view',
     ).catch(() => undefined)
-    if (original) return c.json(original.project)
+    if (original && !input.copy) return c.json(original.project)
     const distribution = record.release.distribution ?? defaultGameDistribution
-    if (distribution.remixing !== 'allowed')
+    if (distribution.remixing !== 'allowed' && record.release.ownerId !== p.id)
       throw new IdentityError(
         403,
         'The creator has not enabled remixes for this release.',
@@ -970,6 +975,12 @@ export function createStudioApi(
     }
     await revision(project)
     await store.put(`owner:${p.id}`, project.id, { version: 1, project })
+    await assets.copyPublished(
+      p,
+      project.id,
+      record.release.projectId,
+      record.release.document,
+    )
     return c.json(
       {
         ...project,
