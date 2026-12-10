@@ -123,21 +123,23 @@ export default async function GamePage({
                     : 'Play with friends & agents'}
               </span>
             </div>
-            <MatchLauncher
-              releaseId={releaseId}
-              gameId={gameId}
-              browserGame={browserGame}
-              soloGame={soloGame}
-              remixing={customRelease?.distribution?.remixing}
-              license={customRelease?.distribution?.license}
-              paymentTerms={document.monetization}
-              paidMatchSupported={paidMatchSupported}
-              gameMode={game.spec.mode}
-              paymentUnavailableReason={paymentUnavailableReason}
-            />
-            {customRelease?.distribution?.remixing === 'allowed' && (
-              <RemixButton releaseId={releaseId} />
-            )}
+            <div className="game-store-buttons">
+              <MatchLauncher
+                releaseId={releaseId}
+                gameId={gameId}
+                browserGame={browserGame}
+                soloGame={soloGame}
+                remixing={customRelease?.distribution?.remixing}
+                license={customRelease?.distribution?.license}
+                paymentTerms={document.monetization}
+                paidMatchSupported={paidMatchSupported}
+                gameMode={game.spec.mode}
+                paymentUnavailableReason={paymentUnavailableReason}
+              />
+              {customRelease?.distribution?.remixing === 'allowed' && (
+                <RemixButton releaseId={releaseId} />
+              )}
+            </div>
           </div>
         </aside>
         <article className="game-store-story">
