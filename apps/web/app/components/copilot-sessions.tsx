@@ -339,15 +339,18 @@ export function CopilotReview({
   const reviewing = useRef(false)
   const [reviewStatus, setReviewStatus] = useState('')
   const [expanded, setExpanded] = useState('')
+  const [settled, setSettled] = useState<Set<string>>(() => new Set())
   const disabled = busy || copilot.loading || Boolean(applying)
   const changes = copilot.changes.filter(
     (change) =>
       change.sessionId === copilot.sessionId &&
+      !settled.has(change.id) &&
       ['pending', 'applying', 'failed'].includes(change.status),
   )
   useEffect(() => {
     setReviewStatus('')
     setExpanded('')
+    setSettled(new Set())
   }, [projectId, copilot.sessionId])
   async function review(change: Change, action: 'approve' | 'reject') {
     if (reviewing.current || disabled || (action === 'approve' && dirty)) return
@@ -361,6 +364,10 @@ export function CopilotReview({
         `projects/${projectId}/copilot-changes/${change.id}/${action}`,
         {},
       )
+      if (result.status === 'applied' || result.status === 'rejected') {
+        setSettled((current) => new Set([...current, change.id]))
+        setExpanded('')
+      }
       copilot.updateChange(result)
       if (result.status === 'failed')
         throw new Error(
@@ -390,132 +397,130 @@ export function CopilotReview({
       onReviewing(false)
     }
   }
-  if (
-    !changes.length &&
-    !reviewStatus &&
-    !copilot.jobError &&
-    !copilot.activeJobId &&
-    !copilot.error
+  const showReview = Boolean(
+    changes.length || copilot.jobError || copilot.activeJobId || copilot.error,
   )
-    return null
   return (
-    <section className="copilot-review" aria-label="Copilot review">
-      {reviewStatus && (
-        <p className="copilot-review-status" role="status">
-          {reviewStatus}
-        </p>
-      )}
-      {copilot.jobError && (
-        <p className="copilot-error" role="status">
-          {copilot.jobError} You can continue this conversation.
-        </p>
-      )}
-      {copilot.activeJobId && (
-        <p className="copilot-error" role="status">
-          Resuming Copilot’s work…
-        </p>
-      )}
-      {copilot.error && (
-        <p role="alert" className="error-text copilot-error">
-          {copilot.error}
-          <button
-            onClick={() => void copilot.choose(copilot.sessionId)}
-            disabled={disabled}
-          >
-            Reload conversation
-          </button>
-        </p>
-      )}
-      {changes.map((change) => (
-        <article key={change.id} className="copilot-change">
-          <div className="copilot-change-row">
-            <button
-              type="button"
-              className="copilot-change-toggle"
-              aria-expanded={expanded === change.id}
-              aria-controls={`copilot-change-details-${change.id}`}
-              onClick={() =>
-                setExpanded(expanded === change.id ? '' : change.id)
-              }
-            >
-              <ChevronRight size={14} aria-hidden />
-              <span>
-                {change.tool === 'arcade_publish_game'
-                  ? 'Publish game'
-                  : change.tool === 'arcade_generate_asset'
-                    ? 'Artwork'
-                    : 'Game change'}
-              </span>
-              <small title={`Revision ${change.baseRevision}`}>
-                r{change.baseRevision}
-              </small>
-            </button>
-            <div className="copilot-change-actions">
-              <button
-                type="button"
-                disabled={disabled || change.status === 'applying'}
-                onClick={() => void review(change, 'reject')}
-              >
-                Reject
-              </button>
-              <button
-                type="button"
-                className="copilot-change-approve"
-                disabled={disabled || dirty || change.status !== 'pending'}
-                onClick={() => void review(change, 'approve')}
-              >
-                {applying === change.id
-                  ? 'Reviewing…'
-                  : change.tool === 'arcade_generate_asset'
-                    ? 'Create image'
-                    : 'Approve'}
-              </button>
-            </div>
-          </div>
-          {change.tool === 'arcade_generate_asset' && (
-            <p className="copilot-change-note">
-              Creates one image using Commons credits.
+    <>
+      <p className="copilot-review-announcement" role="status">
+        {reviewStatus}
+      </p>
+      {showReview && (
+        <section className="copilot-review" aria-label="Copilot review">
+          {copilot.jobError && (
+            <p className="copilot-error" role="status">
+              {copilot.jobError} You can continue this conversation.
             </p>
           )}
-          {change.status === 'failed' && (
-            <p role="alert" className="error-text copilot-change-note">
-              {errorMessage(
-                change.result?.error,
-                'The change could not be applied.',
-              )}{' '}
-              Ask Copilot to repair the proposal, or reject it.
+          {copilot.activeJobId && (
+            <p className="copilot-error" role="status">
+              Resuming Copilot’s work…
             </p>
           )}
-          {change.status === 'applying' && (
-            <p role="status" className="copilot-change-note">
-              Applying change…{' '}
+          {copilot.error && (
+            <p role="alert" className="error-text copilot-error">
+              {copilot.error}
               <button
-                disabled={disabled}
                 onClick={() => void copilot.choose(copilot.sessionId)}
+                disabled={disabled}
               >
                 Reload conversation
               </button>
             </p>
           )}
-          {dirty && change.status === 'pending' && (
-            <p className="copilot-change-note">
-              Save your edits before approving this proposal.
-            </p>
-          )}
-          {expanded === change.id && (
-            <pre
-              id={`copilot-change-details-${change.id}`}
-              className="copilot-change-details"
-            >
-              {change.tool === 'arcade_generate_asset' &&
-              typeof (change.args as { prompt?: unknown })?.prompt === 'string'
-                ? (change.args as { prompt: string }).prompt
-                : JSON.stringify(change.args, null, 2)}
-            </pre>
-          )}
-        </article>
-      ))}
-    </section>
+          {changes.map((change) => (
+            <article key={change.id} className="copilot-change">
+              <div className="copilot-change-row">
+                <button
+                  type="button"
+                  className="copilot-change-toggle"
+                  aria-expanded={expanded === change.id}
+                  aria-controls={`copilot-change-details-${change.id}`}
+                  onClick={() =>
+                    setExpanded(expanded === change.id ? '' : change.id)
+                  }
+                >
+                  <ChevronRight size={14} aria-hidden />
+                  <span>
+                    {change.tool === 'arcade_publish_game'
+                      ? 'Publish game'
+                      : change.tool === 'arcade_generate_asset'
+                        ? 'Artwork'
+                        : 'Game change'}
+                  </span>
+                  <small title={`Revision ${change.baseRevision}`}>
+                    r{change.baseRevision}
+                  </small>
+                </button>
+                <div className="copilot-change-actions">
+                  <button
+                    type="button"
+                    disabled={disabled || change.status === 'applying'}
+                    onClick={() => void review(change, 'reject')}
+                  >
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    className="copilot-change-approve"
+                    disabled={disabled || dirty || change.status !== 'pending'}
+                    onClick={() => void review(change, 'approve')}
+                  >
+                    {applying === change.id
+                      ? 'Reviewing…'
+                      : change.tool === 'arcade_generate_asset'
+                        ? 'Create image'
+                        : 'Approve'}
+                  </button>
+                </div>
+              </div>
+              {change.tool === 'arcade_generate_asset' && (
+                <p className="copilot-change-note">
+                  Creates one image using Commons credits.
+                </p>
+              )}
+              {change.status === 'failed' && (
+                <p role="alert" className="error-text copilot-change-note">
+                  {errorMessage(
+                    change.result?.error,
+                    'The change could not be applied.',
+                  )}{' '}
+                  Ask Copilot to repair the proposal, or reject it.
+                </p>
+              )}
+              {change.status === 'applying' && (
+                <p role="status" className="copilot-change-note">
+                  Applying change…{' '}
+                  <button
+                    disabled={disabled}
+                    onClick={() => void copilot.choose(copilot.sessionId)}
+                  >
+                    Reload conversation
+                  </button>
+                </p>
+              )}
+              {dirty && change.status === 'pending' && (
+                <p className="copilot-change-note">
+                  Save your edits before approving this proposal.
+                </p>
+              )}
+              {expanded === change.id && (
+                <pre
+                  id={`copilot-change-details-${change.id}`}
+                  className="copilot-change-details"
+                >
+                  {change.tool === 'arcade_generate_asset' &&
+                  typeof (change.args as { prompt?: unknown })?.prompt ===
+                    'string'
+                    ? (change.args as { prompt: string }).prompt
+                    : JSON.stringify(change.args, null, 2)}
+                </pre>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
+    </>
   )
 }
 

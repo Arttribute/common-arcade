@@ -336,15 +336,21 @@ main.arcade:has(> .app-sidebar.is-collapsed) {
   margin: 0 12px 8px;
   flex-shrink: 0;
 }
-.copilot-review .copilot-error,
-.copilot-review-status {
+.copilot-review .copilot-error {
   margin: 0;
   padding: 6px 2px;
   font-size: 12px;
   line-height: 1.5;
 }
-.copilot-review-status {
-  color: var(--ink-muted);
+.copilot-review-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  padding: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .copilot-change {
   min-width: 0;
