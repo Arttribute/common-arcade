@@ -3218,7 +3218,7 @@ export function GameStudio({
                 )
                 setProject(latest)
                 if (latest.revision === project?.revision) {
-                  setNotice('Change saved.')
+                  setNotice('')
                   return
                 }
                 if (
@@ -3229,7 +3229,7 @@ export function GameStudio({
                   setDocument(latest.document)
                   setSource(JSON.stringify(latest.document, null, 2))
                   setPreviewKey((key) => key + 1)
-                  setNotice(`Saved revision ${latest.revision}.`)
+                  setNotice('')
                 } else
                   setNotice(
                     `Revision ${latest.revision} was saved. Your unsaved local edits have been kept; review them before saving.`,

@@ -34,9 +34,16 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(dirty = false, change = pending) {
+async function render(
+  dirty = false,
+  change = pending,
+  options: { staleRefresh?: boolean; additional?: Copilot['changes'] } = {},
+) {
   function Harness() {
-    const [changes, setChanges] = useState<Copilot['changes']>([change])
+    const [changes, setChanges] = useState<Copilot['changes']>([
+      change,
+      ...(options.additional ?? []),
+    ])
     const [error, setError] = useState('')
     const copilot: Copilot = {
       sessions: [],
@@ -56,8 +63,15 @@ async function render(dirty = false, change = pending) {
       loading: false,
       error,
       setError,
-      updateChange: (next) => setChanges([next]),
-      refresh,
+      updateChange: (next) =>
+        setChanges((current) =>
+          current.map((item) => (item.id === next.id ? next : item)),
+        ),
+      refresh: async () => {
+        await refresh()
+        if (options.staleRefresh)
+          setChanges([change, ...(options.additional ?? [])])
+      },
     }
     return (
       <CopilotReview
@@ -134,6 +148,10 @@ describe('manual proposal decisions', () => {
     )
     expect(onApplied).toHaveBeenCalledTimes(1)
     expect(container.querySelector('.copilot-change')).toBeNull()
+    expect(container.querySelector('.copilot-review')).toBeNull()
+    expect(
+      container.querySelector('.copilot-review-announcement')?.textContent,
+    ).toContain('Change approved and saved.')
     expect(container.textContent).toContain('Change approved and saved.')
     expect(onReviewing).toHaveBeenLastCalledWith(false)
   })
@@ -149,6 +167,7 @@ describe('manual proposal decisions', () => {
     )
     expect(onApplied).not.toHaveBeenCalled()
     expect(container.querySelector('.copilot-change')).toBeNull()
+    expect(container.querySelector('.copilot-review')).toBeNull()
     expect(container.textContent).toContain('Proposal rejected.')
   })
   it('shows legacy validation errors, disables failed approval, and permits rejection', async () => {
@@ -194,5 +213,25 @@ describe('manual proposal decisions', () => {
     expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.textContent).toContain('Change approved and saved.')
     expect(container.textContent).toContain('Could not refresh history.')
+  })
+  it('keeps a settled review out of the footer when a refresh returns stale pending data', async () => {
+    vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })
+    await render(false, pending, { staleRefresh: true })
+    await act(async () => button('Approve').click())
+    expect(container.querySelector('.copilot-change')).toBeNull()
+    expect(container.querySelector('.copilot-review')).toBeNull()
+    expect(onApplied).toHaveBeenCalledTimes(1)
+  })
+  it('clears the resolved review while leaving other decisions available', async () => {
+    vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })
+    await render(false, pending, {
+      additional: [{ ...pending, id: 'other', tool: 'arcade_publish_game' }],
+    })
+    await act(async () => button('Approve').click())
+    expect(container.querySelectorAll('.copilot-change')).toHaveLength(1)
+    expect(container.querySelector('.copilot-change')?.textContent).toContain(
+      'Publish game',
+    )
+    expect(button('Approve').disabled).toBe(false)
   })
 })
