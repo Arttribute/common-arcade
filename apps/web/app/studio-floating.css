@@ -228,6 +228,14 @@
 .studio-floating-files .studio-section {
   padding-inline: 16px;
 }
+.studio-publishing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.studio-publishing-actions > button {
+  flex: 1 1 auto;
+}
 .studio-floating-detail {
   width: 340px;
 }
