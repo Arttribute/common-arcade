@@ -8,6 +8,8 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { arcade, ArcadeApiError, type CopilotActivity } from '../../lib/api'
+import { getSessionAccount } from '../../lib/session-client'
+import { invalidateStudioOverview } from '../../lib/studio-data'
 import { errorMessage } from '../../lib/error-message'
 import { Select, SelectOption } from './ui/select'
 import { SwitchField } from './ui/switch'
@@ -204,6 +206,7 @@ export function useProjectCopilot(
   }, [activeJobId, projectId, agentId, sessionId, refresh])
   async function create() {
     const current = ++generation.current
+    const owner = getSessionAccount()?.id
     setLoading(true)
     setError('')
     try {
@@ -211,6 +214,7 @@ export function useProjectCopilot(
         `projects/${projectId}/copilot-sessions`,
         { agentId },
       )
+      if (owner) invalidateStudioOverview(owner)
       if (current !== generation.current) return
       await choose(conversation.sessionId)
     } catch (cause) {

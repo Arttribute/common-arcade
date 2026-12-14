@@ -4,47 +4,49 @@ import { Header } from './header'
 import { PageHeader } from './page-header'
 import { GameArtwork } from './game-artwork'
 import { useEffect, useState } from 'react'
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowUpRight, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
-import { emptyBrowserDocument, type StudioProject } from '@common-arcade/studio'
+import type { StudioProject } from '@common-arcade/protocol'
 import { ArcadeComposer, useArcadeIdentity } from './studio-composer'
 import { arcade } from '../../lib/api'
 import { ExternalAgentDialog } from './external-agent-dialog'
+import { StudioProjectLink, StudioLinkIndicator } from './studio-project-link'
+import { preloadStudioWorkspace } from './studio-workspace'
+import {
+  rememberNewStudioProject,
+  useStudioAccount,
+  useStudioOverview,
+} from '../../lib/studio-data'
 
 export function StudioHome() {
-  const identity = useArcadeIdentity(),
-    router = useRouter()
+  const account = useStudioAccount()
+  const identity = useArcadeIdentity(account.user, account.error)
+  const router = useRouter()
+  const {
+    data,
+    error: overviewError,
+    retry,
+  } = useStudioOverview(account.user?.id)
   const [agentId, setAgentId] = useState(''),
     [prompt, setPrompt] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
-  const [projects, setProjects] = useState<StudioProject[]>([])
   useEffect(() => {
     if (identity.copilotId)
       setAgentId((current) => current || identity.copilotId)
   }, [identity.copilotId])
-  useEffect(() => {
-    if (identity.user)
-      void arcade<{ projects: StudioProject[] }>('projects')
-        .then((r) =>
-          setProjects(
-            r.projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-          ),
-        )
-        .catch((e) => setError(e.message))
-  }, [identity.user])
   async function create(
     attachments: GameAttachment[],
     generate = true,
     model?: { provider: string; modelId: string },
   ) {
+    if (!account.user) return
+    preloadStudioWorkspace()
     setBusy(true)
     setError('')
     try {
-      const project = await arcade<StudioProject>('projects', {
-        document: emptyBrowserDocument,
-      })
+      const project = await arcade<StudioProject>('projects', {})
+      rememberNewStudioProject(account.user.id, project)
       // The workspace runs the build, so the creator watches their game take
       // shape in the studio instead of waiting on this page for it to appear.
       sessionStorage.setItem(
@@ -58,10 +60,6 @@ export function StudioHome() {
       setError(
         e instanceof Error ? e.message : 'Could not create your project.',
       )
-      const result = await arcade<{ projects: StudioProject[] }>(
-        'projects',
-      ).catch(() => null)
-      if (result) setProjects(result.projects)
     } finally {
       setBusy(false)
     }
@@ -123,24 +121,25 @@ export function StudioHome() {
           ))}
         </div>
       </section>
-      {identity.user && (
+      {account.user !== null && (
         <section className="studio-games">
           <div className="studio-games-heading">
             <h2>Your games</h2>
             <button
               className="ui-button"
-              disabled={busy}
+              disabled={busy || !account.user}
               onClick={() => void create([], false)}
             >
               <Plus size={14} aria-hidden />
               Blank project
             </button>
           </div>
-          {projects.length ? (
+          {data?.projects.length ? (
             <div className="studio-games-list">
-              {projects.map((p) => (
-                <Link
+              {data.projects.map((p) => (
+                <StudioProjectLink
                   href={`/studio/${p.id}`}
+                  projectId={p.id}
                   key={p.id}
                   className="studio-game-row"
                 >
@@ -156,18 +155,51 @@ export function StudioHome() {
                       {p.document.description || 'Ready for your next idea.'}
                     </small>
                   </span>
-                  <ChevronRight
-                    size={16}
-                    className="studio-game-chevron"
-                    aria-hidden
-                  />
-                </Link>
+                  <StudioLinkIndicator>
+                    <ChevronRight
+                      size={16}
+                      className="studio-game-chevron"
+                      aria-hidden
+                    />
+                  </StudioLinkIndicator>
+                </StudioProjectLink>
               ))}
             </div>
-          ) : (
+          ) : data ? (
             <p className="studio-games-empty">
               Your saved games will appear here.
             </p>
+          ) : overviewError || account.error ? (
+            <div className="studio-games-empty" role="status">
+              <p>Could not load your games.</p>
+              <button
+                type="button"
+                className="ui-button"
+                onClick={account.user ? retry : () => void account.refresh()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
+            <div
+              className="studio-games-list"
+              role="status"
+              aria-label="Loading your games"
+            >
+              {[0, 1, 2, 3].map((row) => (
+                <div
+                  className="studio-game-row studio-game-placeholder"
+                  key={row}
+                  aria-hidden
+                >
+                  <span className="studio-game-icon" />
+                  <span className="studio-game-copy">
+                    <span />
+                    <span />
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
         </section>
       )}

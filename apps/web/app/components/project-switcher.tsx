@@ -3,8 +3,9 @@ import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { Check, ChevronsUpDown, Plus, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import type { StudioProject } from '@common-arcade/studio'
+import type { StudioProject } from '@common-arcade/protocol'
 import { GameArtwork } from './game-artwork'
+import { useStudioOverview, warmStudioProject } from '../../lib/studio-data'
 
 /**
  * The Studio project switcher, matching the agent switcher in Agent Commons:
@@ -17,13 +18,13 @@ import { GameArtwork } from './game-artwork'
  */
 export function ProjectSwitcher({
   current,
-  projects,
+  accountId,
   disabled = false,
   disabledReason,
   onCreate,
 }: {
   current?: StudioProject
-  projects: StudioProject[]
+  accountId: string
   disabled?: boolean
   disabledReason?: string
   onCreate?: () => void
@@ -31,14 +32,16 @@ export function ProjectSwitcher({
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const { data, error, retry } = useStudioOverview(open ? accountId : undefined)
   const title = current?.document.title || 'New game'
   const filtered = useMemo(() => {
+    const projects = data?.projects ?? []
     const needle = query.trim().toLowerCase()
     if (!needle) return projects
     return projects.filter((project) =>
       project.document.title.toLowerCase().includes(needle),
     )
-  }, [projects, query])
+  }, [data, query])
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
       <PopoverPrimitive.Trigger asChild>
@@ -73,7 +76,17 @@ export function ProjectSwitcher({
             />
           </div>
           <div className="project-switcher-list">
-            {filtered.length === 0 ? (
+            {!data ? (
+              error ? (
+                <button className="ui-button" type="button" onClick={retry}>
+                  Retry loading projects
+                </button>
+              ) : (
+                <p className="project-switcher-empty" role="status">
+                  Loading projects…
+                </p>
+              )
+            ) : filtered.length === 0 ? (
               <p className="project-switcher-empty">No projects found</p>
             ) : (
               filtered.map((project) => (
@@ -84,8 +97,10 @@ export function ProjectSwitcher({
                   aria-current={project.id === current?.id}
                   onClick={() => {
                     setOpen(false)
-                    if (project.id !== current?.id)
+                    if (project.id !== current?.id) {
+                      warmStudioProject(project.id)
                       router.push(`/studio/${project.id}`)
+                    }
                   }}
                 >
                   <span className="project-switcher-art" aria-hidden>

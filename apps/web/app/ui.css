@@ -599,6 +599,20 @@
   font-size: var(--text-sm);
   color: var(--ink-muted);
 }
+.studio-game-placeholder .studio-game-icon,
+.studio-game-placeholder .studio-game-copy > span {
+  background: var(--sunken);
+}
+.studio-game-placeholder .studio-game-copy > span {
+  width: 52%;
+  height: 12px;
+  border-radius: var(--radius-sm);
+}
+.studio-game-placeholder .studio-game-copy > span + span {
+  width: 72%;
+  height: 8px;
+  margin-top: 4px;
+}
 @media (max-width: 700px) {
   .studio-games-list {
     grid-template-columns: minmax(0, 1fr);
@@ -608,6 +622,34 @@
 /* ======================================================================== *
  *  Game Studio
  * ======================================================================== */
+.arcade .studio-opening-stage {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  place-items: center;
+  margin: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--sunken);
+}
+.studio-opening-message {
+  display: grid;
+  max-width: 45ch;
+  justify-items: center;
+  gap: var(--space-3);
+  color: var(--ink-muted);
+  text-align: center;
+}
+.studio-opening-message p {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.studio-opening-message svg {
+  flex-shrink: 0;
+}
 
 /* ---- Project switcher --------------------------------------------------- */
 .arcade .project-switcher-trigger {
@@ -1972,6 +2014,7 @@
   padding: var(--space-1) 0 var(--space-2);
 }
 .arcade .sidebar-recent {
+  position: relative;
   display: block;
   height: 32px;
   padding: 0 var(--space-2);
@@ -1983,6 +2026,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.arcade .sidebar-recent:has(.studio-link-pending) {
+  padding-inline-end: var(--space-7);
+}
+.sidebar-recent .studio-link-pending {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  top: 9px;
+}
+.arcade button.sidebar-recent {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
 .arcade .sidebar-recent:hover,
 .arcade .sidebar-recent[aria-current='page'] {
   background: var(--sunken);
@@ -1993,6 +2051,9 @@
   height: 32px;
   border-radius: var(--radius-sm);
   background: var(--sunken);
+}
+.sidebar-recents-skeleton + .sidebar-recents-skeleton {
+  margin-top: 2px;
 }
 .arcade .sidebar-recents-empty {
   margin: 0;

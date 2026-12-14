@@ -1,7 +1,7 @@
 'use client'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import {
   Compass,
   Radio,
@@ -19,6 +19,13 @@ import { SidebarRecents } from './sidebar-recents'
 // Holding it at module scope lets the next page mount already in the reader's
 // chosen state. (Null on a fresh load, so server and client markup agree.)
 let rememberedPreference: boolean | null = null
+const compactSidebar = '(max-width: 850px)'
+
+function subscribeToSidebarWidth(listener: () => void) {
+  const media = window.matchMedia(compactSidebar)
+  media.addEventListener('change', listener)
+  return () => media.removeEventListener('change', listener)
+}
 
 export function Header({
   beforeSignOut,
@@ -33,6 +40,11 @@ export function Header({
   // Width transitions start only after the first settle, so restoring a saved
   // preference on a fresh load does not animate the rail open or shut.
   const [settled, setSettled] = useState(rememberedPreference !== null)
+  const wideSidebar = useSyncExternalStore(
+    subscribeToSidebarWidth,
+    () => !window.matchMedia(compactSidebar).matches,
+    () => false,
+  )
   const locked =
     /^\/(games|studio)\/[^/]+/.test(path) || /^\/play\/[^/]+/.test(path)
   const collapsed = locked || (preference ?? path === '/')
@@ -118,7 +130,7 @@ export function Header({
           </Link>
         ))}
       </div>
-      {!collapsed ? (
+      {!collapsed && wideSidebar ? (
         <Suspense fallback={null}>
           <SidebarRecents />
         </Suspense>

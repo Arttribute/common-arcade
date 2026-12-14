@@ -3,7 +3,11 @@ import { IdentityError } from './identity.js'
 import type { DocumentStore, StoredDocument } from './store.js'
 
 export type ProjectPermission = 'view' | 'test' | 'comment' | 'edit'
-export type ProjectRecord = StoredDocument & { project: StudioProject }
+type ProjectAccessFields = Pick<
+  StudioProject,
+  'id' | 'ownerId' | 'collaborators'
+>
+export type ProjectRecord<T = StudioProject> = StoredDocument & { project: T }
 
 type MembershipRecord = StoredDocument & {
   projectId: string
@@ -13,8 +17,8 @@ type MembershipRecord = StoredDocument & {
   active: boolean
 }
 
-function grants(
-  project: StudioProject,
+export function grants(
+  project: ProjectAccessFields,
   actorId: string,
   required: ProjectPermission,
 ): boolean {
@@ -83,30 +87,31 @@ export async function syncProjectMemberships(
   }
 }
 
-export async function accessibleProjects(
+export async function accessibleProjects<
+  T extends ProjectAccessFields = StudioProject,
+>(
   store: DocumentStore,
   actorId: string,
-): Promise<StudioProject[]> {
-  const owned = (
-    await store.list<ProjectRecord>(`owner:${actorId}`, 'prj_')
-  ).map((record) => record.project)
-  const memberships = await store.list<MembershipRecord>(
-    `project-memberships:${actorId}`,
-  )
+  fields?: readonly string[],
+): Promise<T[]> {
+  const [owned, memberships] = await Promise.all([
+    store.list<ProjectRecord<T>>(`owner:${actorId}`, 'prj_', fields),
+    store.list<MembershipRecord>(`project-memberships:${actorId}`),
+  ])
+  const ownedIds = new Set(owned.map(({ project }) => project.id))
   const shared = await Promise.all(
     memberships
-      .filter((membership) => membership.active)
-      .map((membership) =>
-        projectAccess(store, actorId, membership.projectId, 'view')
-          .then((record) => record.project)
-          .catch(() => undefined),
-      ),
+      .filter(({ active, projectId }) => active && !ownedIds.has(projectId))
+      .map(async ({ ownerId, projectId }) => {
+        const record = await store
+          .get<ProjectRecord<T>>(`owner:${ownerId}`, projectId, fields)
+          .catch(() => undefined)
+        if (record && grants(record.project, actorId, 'view'))
+          return record.project
+      }),
   )
   return [
-    ...owned,
-    ...shared.filter(
-      (project): project is StudioProject =>
-        project !== undefined && !owned.some((item) => item.id === project.id),
-    ),
+    ...owned.map(({ project }) => project),
+    ...shared.filter((project) => project !== undefined),
   ]
 }

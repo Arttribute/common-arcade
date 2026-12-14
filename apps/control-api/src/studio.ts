@@ -16,6 +16,9 @@ import {
   platformGameMonetizationSchema,
   gameDistributionSchema,
   browserGameDocumentSchema,
+  type StudioOverview,
+  type StudioProjectSummary,
+  type StudioRecent,
 } from '@common-arcade/protocol'
 import {
   assessLiveReadiness,
@@ -50,6 +53,7 @@ import {
 } from './store.js'
 import {
   accessibleProjects,
+  grants,
   projectAccess,
   syncProjectMemberships,
   type ProjectPermission,
@@ -638,9 +642,92 @@ export function createStudioApi(
       updatedAt: now,
     }
     await revision(project)
-    await store.put(`owner:${owner}`, projectId, { version: 1, project })
-    return project
+    try {
+      await store.put(`owner:${owner}`, projectId, { version: 1, project })
+      return project
+    } catch (error) {
+      if (!(error instanceof StoreConflict)) throw error
+      return (await store.get<ProjectRecord>(`owner:${owner}`, projectId))
+        ?.project
+    }
   }
+  app.get('/v1/studio/overview', async (c) => {
+    const p = await authenticate(c.req.header('Authorization'), 'projects:read')
+    const [projects, sessions, runs] = await Promise.all([
+      accessibleProjects<
+        StudioProjectSummary & Pick<StudioProject, 'ownerId' | 'collaborators'>
+      >(store, p.id, [
+        'project.id',
+        'project.ownerId',
+        'project.collaborators',
+        'project.revision',
+        'project.updatedAt',
+        'project.document.title',
+        'project.document.description',
+        'project.document.thumbnail',
+      ]),
+      store.list<CommonsProjectSession>(
+        `commons-project-sessions:${p.id}`,
+        '',
+        [
+          'projectId',
+          'sessionId',
+          'agentId',
+          'title',
+          'createdAt',
+          'updatedAt',
+        ],
+      ),
+      store.list<
+        StoredDocument & { id: string; projectId: string; createdAt: string }
+      >(`browser-runs:${p.id}`, '', ['id', 'projectId', 'createdAt']),
+    ])
+    if (!projects.length) {
+      const example = await seedExampleProject(p.id).catch(() => undefined)
+      if (example) projects.push(example)
+    }
+    const byId = new Map(projects.map((project) => [project.id, project]))
+    const recents: StudioRecent[] = []
+    for (const session of sessions) {
+      const project = byId.get(session.projectId)
+      if (!project || !grants(project, p.id, 'edit')) continue
+      recents.push({
+        kind: 'conversation',
+        id: session.sessionId,
+        agentId: session.agentId,
+        projectId: project.id,
+        title: session.title || project.document.title || 'Untitled game',
+        at: session.updatedAt ?? session.createdAt,
+      })
+    }
+    for (const run of runs) {
+      const project = byId.get(run.projectId)
+      if (!project) continue
+      recents.push({
+        kind: 'playtest',
+        id: run.id,
+        projectId: project.id,
+        title: `${project.document.title || 'Untitled game'} playtest`,
+        at: run.createdAt,
+      })
+    }
+    const result: StudioOverview = {
+      projects: projects
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ id, revision, updatedAt, document }) => ({
+          id,
+          revision,
+          updatedAt,
+          document: {
+            title: document.title,
+            description: document.description,
+            thumbnail: document.thumbnail,
+          },
+        })),
+      recents: recents.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20),
+    }
+    return c.json(result, 200, { 'Cache-Control': 'no-store' })
+  })
   app.get('/v1/projects', async (c) => {
     const p = await authenticate(c.req.header('Authorization'), 'projects:read')
     let projects = await accessibleProjects(store, p.id)
