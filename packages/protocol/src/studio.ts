@@ -455,6 +455,22 @@ export type StudioProject = {
     originalCreatorId: string
   }
 }
+export type StudioProjectSummary = Pick<
+  StudioProject,
+  'id' | 'revision' | 'updatedAt'
+> & {
+  document: Pick<GameDocument, 'title' | 'description' | 'thumbnail'>
+}
+export type StudioRecent = {
+  id: string
+  projectId: string
+  title: string
+  at: string
+} & ({ kind: 'conversation'; agentId: string } | { kind: 'playtest' })
+export type StudioOverview = {
+  projects: StudioProjectSummary[]
+  recents: StudioRecent[]
+}
 export type StudioRelease = {
   id: string
   projectId: string

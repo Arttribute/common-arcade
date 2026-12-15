@@ -1,5 +1,9 @@
 'use client'
-import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
+import {
+  getSessionAccount,
+  sessionRetryEvent,
+  type SessionAccount,
+} from '../../lib/session-client'
 import { useEffect, useState, type ReactNode } from 'react'
 import { type ComposerAttachment } from '@agent-commons/ui'
 import type { GameAttachment, GameAssetRole } from '../../lib/game-assets'
@@ -15,17 +19,83 @@ export type CommonsAgent = {
   modelId?: string | null
   modelProvider?: string
 }
-export function useArcadeIdentity() {
-  const [user, setUser] = useState<{ id: string; name: string } | null>(null)
-  const [agents, setAgents] = useState<CommonsAgent[]>([])
-  const [copilotId, setCopilotId] = useState('')
-  const [models, setModels] = useState<
-    { provider: string; modelId: string; displayName: string; tier?: string }[]
-  >([])
-  const [defaultModelName, setDefaultModelName] = useState('GPT-6.2 Sol')
-  const [gameAssetsEnabled, setGameAssetsEnabled] = useState(false)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
+type StudioModels = {
+  defaultModel?: { provider: string; modelId: string }
+  imageModel?: string
+  models: {
+    provider: string
+    modelId: string
+    displayName: string
+    tier?: string
+  }[]
+}
+
+type ComposerRequests = {
+  owner: string
+  expiresAt: number
+  agents: Promise<CommonsAgent[]>
+  copilot: Promise<CommonsAgent>
+  models: Promise<StudioModels>
+}
+let composerRequests: ComposerRequests | undefined
+
+function loadComposer(owner: string) {
+  if (
+    composerRequests?.owner === owner &&
+    composerRequests.expiresAt > Date.now()
+  )
+    return composerRequests
+
+  const models = arcade<StudioModels>('commons/models')
+  const agents = arcade<{
+    agents: CommonsAgent[] | { agents: CommonsAgent[] }
+  }>('commons/agents').then(({ agents }) =>
+    Array.isArray(agents) ? agents : (agents.agents ?? []),
+  )
+  const copilot = agents.then(async () => {
+    for (let attempt = 0; ; attempt++) {
+      if (getSessionAccount()?.id !== owner)
+        throw new Error('Sign in to load your Commons agents.')
+      try {
+        return await arcade<CommonsAgent>('commons/copilot', {})
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !error.message.includes('record changed') ||
+          attempt === 7
+        )
+          throw error
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      }
+    }
+  })
+  const requests = { owner, models, agents, copilot, expiresAt: Infinity }
+  composerRequests = requests
+  void Promise.allSettled([models, agents, copilot]).then((results) => {
+    if (results.every((result) => result.status === 'fulfilled'))
+      requests.expiresAt = Date.now() + 60_000
+    else if (composerRequests === requests) composerRequests = undefined
+  })
+  return requests
+}
+
+const emptyComposer = {
+  agents: [] as CommonsAgent[],
+  copilotId: '',
+  models: [] as StudioModels['models'],
+  defaultModelName: 'GPT-6.2 Sol',
+  gameAssetsEnabled: false,
+  error: '',
+  loading: true,
+}
+export function useArcadeIdentity(
+  user: SessionAccount | null | undefined,
+  sessionError = '',
+) {
+  const owner = user?.id
+  const [preferences, setPreferences] = useState<
+    typeof emptyComposer & { owner?: string }
+  >(emptyComposer)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     const again = () => setRetry((value) => value + 1)
@@ -33,104 +103,71 @@ export function useArcadeIdentity() {
     return () => window.removeEventListener(sessionRetryEvent, again)
   }, [])
   useEffect(() => {
+    if (!owner) return
     let active = true
-    let reconnecting = false
-    setError('')
-    void (async () => {
-      try {
-        const response = await sessionFetch('/api/auth/session')
-        const session = await response.json()
+    setPreferences((previous) =>
+      previous.owner === owner
+        ? { ...previous, error: '' }
+        : { ...emptyComposer, owner },
+    )
+    const requests = loadComposer(owner)
+    void requests.models
+      .then((result) => {
         if (!active) return
-        if (!response.ok && !session.user) {
-          reconnecting = true
-          setError('Reconnecting to Commons…')
-          setLoading(true)
-          return
-        }
-        setUser(session.user)
-        if (!session.user) return
-        void arcade<{
-          defaultModel?: { provider: string; modelId: string }
-          imageModel?: string
-          models: {
-            provider: string
-            modelId: string
-            displayName: string
-            tier?: string
-          }[]
-        }>('commons/models')
-          .then((result) => {
-            if (active) {
-              setModels(result.models.filter((m) => m.tier !== 'local'))
-              setGameAssetsEnabled(Boolean(result.imageModel))
-              const selected = result.models.find(
-                (m) =>
-                  m.provider === result.defaultModel?.provider &&
-                  m.modelId === result.defaultModel?.modelId,
-              )
-              setDefaultModelName(
-                selected?.displayName ||
-                  result.defaultModel?.modelId ||
-                  'GPT-5.5',
-              )
-            }
-          })
-          .catch(() => undefined)
-        // Listing is independent of project loading and copilot provisioning.
-        const result = await arcade<{
-          agents: CommonsAgent[] | { agents: CommonsAgent[] }
-        }>('commons/agents')
-        if (!active) return
-        const all = Array.isArray(result.agents)
-          ? result.agents
-          : (result.agents.agents ?? [])
-        setAgents(all)
-        let copilot: CommonsAgent | undefined
-        for (let attempt = 0; attempt < 8 && active; attempt++) {
-          try {
-            copilot = await arcade<CommonsAgent>('commons/copilot', {})
-            break
-          } catch (e) {
-            if (
-              !(e instanceof Error) ||
-              !e.message.includes('record changed') ||
-              attempt === 7
-            )
-              throw e
-            await new Promise((resolve) => setTimeout(resolve, 2000))
-          }
-        }
-        if (active && copilot) {
-          setCopilotId(copilot.agentId)
-          setAgents([
-            copilot,
-            ...all.filter((a) => a.agentId !== copilot!.agentId),
-          ])
-        }
-      } catch (e) {
+        const selected = result.models.find(
+          (model) =>
+            model.provider === result.defaultModel?.provider &&
+            model.modelId === result.defaultModel?.modelId,
+        )
+        setPreferences((previous) => ({
+          ...previous,
+          models: result.models.filter((model) => model.tier !== 'local'),
+          defaultModelName:
+            selected?.displayName || result.defaultModel?.modelId || 'GPT-5.5',
+          gameAssetsEnabled: Boolean(result.imageModel),
+        }))
+      })
+      .catch(() => undefined)
+    void requests.agents
+      .then((agents) => {
+        if (active) setPreferences((previous) => ({ ...previous, agents }))
+      })
+      .catch(() => undefined)
+    void Promise.all([requests.agents, requests.copilot]).then(
+      ([agents, copilot]) => {
         if (active)
-          setError(
-            e instanceof Error
-              ? e.message
-              : 'Could not load your Commons agents.',
-          )
-      } finally {
-        if (active && !reconnecting) setLoading(false)
-      }
-    })()
+          setPreferences((previous) => ({
+            ...previous,
+            agents: [
+              copilot,
+              ...agents.filter((agent) => agent.agentId !== copilot.agentId),
+            ],
+            copilotId: copilot.agentId,
+            loading: false,
+          }))
+      },
+      (error: unknown) => {
+        if (active)
+          setPreferences((previous) => ({
+            ...previous,
+            error:
+              error instanceof Error
+                ? error.message
+                : 'Could not load your Commons agents.',
+            loading: false,
+          }))
+      },
+    )
     return () => {
       active = false
     }
-  }, [retry])
+  }, [owner, retry])
+  const composer = preferences.owner === owner ? preferences : emptyComposer
   return {
-    user,
-    agents,
-    copilotId,
-    models,
-    defaultModelName,
-    gameAssetsEnabled,
-    error,
-    loading,
+    ...composer,
+    user: user ?? null,
+    error: sessionError || composer.error,
+    loading: user !== null && composer.loading,
   }
 }
 export function ArcadeComposer({

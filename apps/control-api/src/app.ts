@@ -1252,6 +1252,11 @@ function openApiDocument(serverUrl: string) {
     },
     paths: {
       '/v1/me': { get: { summary: 'Read the verified caller and scopes' } },
+      '/v1/studio/overview': {
+        get: {
+          summary: 'List accessible game summaries and recent Studio activity',
+        },
+      },
       '/v1/projects': {
         get: { summary: 'List owned projects' },
         post: { summary: 'Create a project' },
@@ -1541,6 +1546,7 @@ function openApiDocument(serverUrl: string) {
         path === '/v1/me' ||
         path.startsWith('/v1/access-keys') ||
         path.startsWith('/v1/commons') ||
+        path === '/v1/studio/overview' ||
         path.startsWith('/v1/studio/browser-runs') ||
         path.startsWith('/v1/studio/runs')
       )
