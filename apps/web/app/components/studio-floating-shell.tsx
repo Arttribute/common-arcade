@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Bot,
   ChevronDown,
   Code2,
   Gamepad2,
@@ -17,6 +16,11 @@ import {
   X,
 } from 'lucide-react'
 import type { GameAsset } from '../../lib/game-assets'
+import { AgentAvatar, type SelectableAgent } from './agent-select'
+
+const chatWidthKey = 'commons.canvas.chatWidth'
+const clampWidth = (width: number) =>
+  Math.max(340, Math.min(620, Math.round(width)))
 
 export function StudioFloatingShell({
   toolbar,
@@ -28,10 +32,12 @@ export function StudioFloatingShell({
   children,
   chatOpen,
   chatDocked,
+  agent,
+  noteCount = 0,
+  working = false,
   onChat,
   className = '',
   leftWidth = 330,
-  rightWidth = 420,
 }: {
   toolbar: ReactNode
   left?: ReactNode
@@ -42,14 +48,37 @@ export function StudioFloatingShell({
   children: ReactNode
   chatOpen: boolean
   chatDocked: boolean
+  agent?: SelectableAgent
+  noteCount?: number
+  working?: boolean
   onChat: () => void
   className?: string
   leftWidth?: number
-  rightWidth?: number
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const shell = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(180)
+  const [width, setWidth] = useState(400)
+  const drag = useRef<{ x: number; width: number } | null>(null)
+  useEffect(() => {
+    try {
+      const value = Number(localStorage.getItem(chatWidthKey))
+      if (value > 0 && Number.isFinite(value)) setWidth(clampWidth(value))
+    } catch {
+      // Storage is optional in private browsing.
+    }
+  }, [])
+  function resize(value: number, save = false) {
+    const next = clampWidth(value)
+    setWidth(next)
+    if (save) {
+      try {
+        localStorage.setItem(chatWidthKey, String(next))
+      } catch {
+        // Keep the width for this visit.
+      }
+    }
+  }
   useEffect(() => {
     if (!ref.current) return
     const observer = new ResizeObserver((entries) => {
@@ -77,7 +106,7 @@ export function StudioFloatingShell({
       data-chat-docked={chatDocked}
       style={
         {
-          '--studio-chat-width': `${rightWidth}px`,
+          '--studio-chat-width': `${width}px`,
           '--studio-files-width': `${leftWidth}px`,
           '--studio-composer-height': `${height}px`,
         } as CSSProperties
@@ -106,8 +135,46 @@ export function StudioFloatingShell({
       {right && (
         <aside
           className="studio-floating-chat"
-          aria-label="Copilot conversation"
+          aria-label={
+            agent ? `Chat with ${agent.name}` : 'Copilot conversation'
+          }
         >
+          <div
+            className="studio-chat-resize"
+            role="separator"
+            tabIndex={0}
+            aria-label="Resize chat"
+            aria-orientation="vertical"
+            aria-valuemin={340}
+            aria-valuemax={620}
+            aria-valuenow={width}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return
+              event.currentTarget.setPointerCapture(event.pointerId)
+              drag.current = { x: event.clientX, width }
+            }}
+            onPointerMove={(event) => {
+              if (drag.current)
+                resize(drag.current.width + drag.current.x - event.clientX)
+            }}
+            onPointerUp={(event) => {
+              if (drag.current)
+                resize(
+                  drag.current.width + drag.current.x - event.clientX,
+                  true,
+                )
+              drag.current = null
+            }}
+            onLostPointerCapture={() => {
+              drag.current = null
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+                return
+              event.preventDefault()
+              resize(width + (event.key === 'ArrowLeft' ? 20 : -20), true)
+            }}
+          />
           {right}
         </aside>
       )}
@@ -116,11 +183,29 @@ export function StudioFloatingShell({
       </div>
       {!chatOpen && !chatDocked && (
         <button
+          type="button"
           className="studio-reopen-chat"
-          title="Ask Copilot"
-          onClick={onChat}
+          aria-label={`Chat with ${agent?.name || 'Copilot'}`}
+          title={
+            working
+              ? 'Copilot is working…'
+              : `Chat with ${agent?.name || 'Copilot'}`
+          }
+          data-working={working}
+          onClick={() => {
+            onChat()
+            requestAnimationFrame(() =>
+              ref.current?.querySelector('textarea')?.focus(),
+            )
+          }}
         >
-          <Bot size={16} /> Ask Copilot
+          <AgentAvatar
+            agent={agent ?? { agentId: '', name: 'Copilot' }}
+            size={44}
+          />
+          {noteCount > 0 && (
+            <span className="studio-chat-notes">{noteCount}</span>
+          )}
         </button>
       )}
     </div>

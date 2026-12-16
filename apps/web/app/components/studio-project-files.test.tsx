@@ -112,6 +112,51 @@ describe('project file workspace', () => {
     expect(host.querySelector('[role="tablist"]')).toBeNull()
     expect(fetch).not.toHaveBeenCalled()
   })
+  it('opens the minimized chat from the selected agent photo and falls back to an initial', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    vi.stubGlobal('requestAnimationFrame', vi.fn())
+    const open = vi.fn()
+    await act(async () =>
+      root.render(
+        <StudioFloatingShell
+          toolbar={null}
+          dock={null}
+          chatOpen={false}
+          chatDocked={false}
+          agent={{
+            agentId: 'a1',
+            name: 'Jasper',
+            avatar: 'https://example.org/jasper.png',
+          }}
+          onChat={open}
+          noteCount={2}
+        >
+          <div>Game</div>
+        </StudioFloatingShell>,
+      ),
+    )
+    const launcher = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Chat with Jasper"]',
+    )!
+    const image = launcher.querySelector('img')!
+    expect(image.src).toBe('https://example.org/jasper.png')
+    expect(launcher.querySelector('.studio-chat-notes')?.textContent).toBe('2')
+    await act(async () => {
+      image.dispatchEvent(new Event('error'))
+    })
+    expect(launcher.querySelector('.agent-select-avatar')?.textContent).toBe(
+      'J',
+    )
+    await act(async () => launcher.click())
+    expect(open).toHaveBeenCalledOnce()
+    expect(fetch).not.toHaveBeenCalled()
+  })
   it('keeps the composer draft mounted when chat expands and collapses', async () => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -142,6 +187,16 @@ describe('project file workspace', () => {
       (b) => b.textContent === 'Toggle chat',
     )!
     await act(async () => toggle.click())
+    const handle = host.querySelector('[aria-label="Resize chat"]')!
+    expect(handle.getAttribute('aria-valuenow')).toBe('400')
+    await act(async () => {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      )
+    })
+    expect(handle.getAttribute('aria-valuenow')).toBe('420')
+    expect(localStorage.getItem('commons.canvas.chatWidth')).toBe('420')
+    localStorage.removeItem('commons.canvas.chatWidth')
     expect(host.querySelector('input')).toBe(input)
     expect(input.value).toBe('Keep this draft')
     await act(async () => toggle.click())

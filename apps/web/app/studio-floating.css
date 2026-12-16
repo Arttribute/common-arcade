@@ -292,39 +292,78 @@
   width: var(--studio-chat-width);
   padding-bottom: calc(var(--studio-composer-height) + 12px);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--paper);
-  box-shadow: 0 8px 26px #0000000d;
+  box-shadow: var(--shadow-floating);
   overflow: hidden;
+}
+.studio-chat-resize {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 6px;
+  touch-action: none;
+  cursor: col-resize;
+  z-index: 1;
+}
+.studio-chat-resize:is(:hover, :focus-visible) {
+  background: var(--line);
 }
 .studio-chat-heading {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 48px;
-  padding: 9px 12px;
+  gap: 4px;
+  height: 48px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
-.studio-chat-heading strong {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 500;
+.studio-chat-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
-.arcade .studio-chat-heading button {
-  width: 26px;
-  height: 26px;
-  min-height: 26px;
+.arcade .studio-chat-actions > :is(button, a) {
   display: grid;
   place-items: center;
-  padding: 4px;
-  border: 0;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
   background: transparent;
+  border: 0;
+  border-radius: 8px;
   color: var(--ink-muted);
+}
+.arcade
+  .studio-chat-actions
+  > :is(button, a):is(:hover, [aria-pressed='true'], [data-state='open']) {
+  background: var(--sunken);
+  color: var(--ink);
+}
+.arcade .studio-chat-actions > button:disabled {
+  opacity: 0.4;
+}
+.arcade .agent-select-trigger[data-canvas] {
+  max-width: 216px;
+  width: auto;
+  border: 0;
+  border-radius: 999px;
+  gap: 8px;
+  min-height: 0;
+  padding: 4px 8px 4px 4px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+.arcade .agent-select-trigger[data-canvas='avatar'] {
+  flex: 0 0 30px;
+  order: 3;
+  height: 30px;
+  padding: 2px;
+}
+.arcade .agent-select-trigger[data-canvas] .agent-select-identity {
+  flex: 0 1 auto;
 }
 .studio-floating-chat .studio-copilot {
   flex: 1;
@@ -352,13 +391,9 @@
 .studio-composer-dock {
   position: absolute;
   z-index: 45;
-  right: 12px;
-  bottom: 12px;
-  width: min(420px, calc(100% - 24px));
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--paper);
-  box-shadow: 0 5px 20px #00000008;
+  right: 20px;
+  bottom: 20px;
+  width: min(440px, calc(100% - 40px));
 }
 .studio-floating-canvas[data-chat-open='false'][data-chat-docked='false']
   .studio-composer-dock {
@@ -368,53 +403,81 @@
   right: 24px;
   bottom: 24px;
   width: calc(var(--studio-chat-width) - 24px);
-  border: 0;
-  background: transparent;
-  box-shadow: none;
 }
 .studio-dock-heading {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-  padding: 8px 11px 0;
-}
-.studio-dock-heading > span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-subtle);
-  font-size: 10px;
+  gap: 4px;
+  margin-bottom: 8px;
 }
 .arcade .studio-dock-heading > button {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 4px 7px;
-  min-height: 23px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--sunken);
+  gap: 6px;
+  height: 30px;
+  min-height: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.arcade .studio-dock-heading > button:hover:not(:disabled) {
+  color: var(--ink);
+}
+.arcade .studio-dock-heading .studio-chat-project {
+  min-width: 0;
+  flex-shrink: 1;
+  max-width: 240px;
+  margin-right: auto;
+}
+.studio-chat-project svg {
+  flex-shrink: 0;
+}
+.studio-chat-project .project-switcher-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arcade .studio-dock-heading > button:last-child {
+  width: 32px;
+  height: 32px;
+  padding: 0;
 }
 .studio-floating-canvas[data-chat-open='true'] .studio-dock-heading {
   display: none;
 }
 .studio-composer-dock .arcade-composer-wrap {
-  padding: 9px;
-}
-.studio-floating-canvas[data-chat-open='true']
-  .studio-composer-dock
-  .arcade-composer-wrap {
   padding: 0;
 }
-.studio-composer-dock .ac-composer-input {
+.studio-composer-dock .ac-composer {
+  border-radius: 16px;
+  background: var(--paper);
+}
+.arcade .studio-composer-dock .ac-composer-input {
   min-height: 68px;
   max-height: 190px;
+  resize: none;
+  padding: 12px 14px;
+  font-size: 14px;
+}
+.studio-composer-dock .ac-composer-send {
+  border-radius: 50%;
+}
+.studio-composer-dock .arcade-composer-wrap .ac-composer-menu {
+  flex-basis: 170px;
+}
+.studio-composer-dock .ac-composer-menu .ac-composer-pill {
+  max-width: 100%;
+}
+.studio-composer-dock .ac-composer-menu .ac-composer-popover {
+  max-width: calc(100vw - 86px);
 }
 .studio-composer-dock .ac-composer-attachments {
   max-height: 140px;
@@ -434,17 +497,41 @@
 .arcade .studio-reopen-chat {
   position: absolute;
   z-index: 40;
-  right: 16px;
-  bottom: 18px;
+  right: 20px;
+  bottom: 20px;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
+  padding: 4px;
   border: 1px solid var(--line);
-  border-radius: 30px;
+  border-radius: 50%;
   background: var(--paper);
-  box-shadow: 0 4px 16px #00000008;
-  font-size: 12px;
+  box-shadow: var(--shadow-floating);
+  transition: transform 150ms;
+}
+.arcade .studio-reopen-chat:hover {
+  transform: translateY(-2px);
+}
+.studio-reopen-chat[data-working='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.studio-chat-notes {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 20px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 20px;
+  color: white;
+  border-radius: 999px;
+  background: #f59e0b;
 }
 .studio-canvas-palette {
   position: absolute;
@@ -462,9 +549,13 @@
   background: var(--paper);
   box-shadow: 0 5px 18px #0000000d;
 }
+.studio-floating-canvas[data-chat-open='false'][data-chat-docked='false']
+  .studio-canvas-palette {
+  left: max(10px, calc((100% - 76px) / 2));
+}
 .studio-floating-canvas[data-chat-open='false'][data-chat-docked='true']
   .studio-canvas-palette {
-  left: calc((100% - min(420px, 35vw)) / 2);
+  left: calc((100% - 470px) / 2);
 }
 .arcade .studio-canvas-palette button {
   display: flex;
@@ -568,6 +659,13 @@
     transition: none;
   }
 }
+@media (max-width: 980px) {
+  .studio-floating-canvas[data-chat-open='false'][data-chat-docked='true']
+    .studio-canvas-palette {
+    left: 50%;
+    bottom: calc(var(--studio-composer-height) + 30px);
+  }
+}
 @media (max-width: 850px) {
   .studio-floating-canvas[data-chat-open='true'] .studio-artifact-canvas {
     right: 0;
@@ -575,12 +673,17 @@
   .studio-floating-canvas[data-chat-open='true'] .studio-floating-toolbar {
     right: 12px;
   }
+  .studio-chat-resize {
+    display: none;
+  }
   .studio-floating-chat {
-    width: min(var(--studio-chat-width), calc(100% - 24px));
+    position: fixed;
+    width: min(var(--studio-chat-width), calc(100vw - 24px));
     z-index: 50;
   }
   .studio-floating-canvas[data-chat-open='true'] .studio-composer-dock {
-    width: min(calc(var(--studio-chat-width) - 24px), calc(100% - 48px));
+    position: fixed;
+    width: min(calc(var(--studio-chat-width) - 24px), calc(100vw - 48px));
     z-index: 55;
   }
   .studio-floating-detail,
@@ -589,6 +692,10 @@
   }
 }
 @media (max-width: 650px) {
+  .studio-composer-dock {
+    position: fixed;
+    width: min(440px, calc(100vw - 40px));
+  }
   .studio-floating-toolbar {
     top: 10px;
     left: 10px;
@@ -639,14 +746,6 @@
     padding: 3px;
     gap: 1px;
   }
-  .arcade .studio-reopen-chat {
-    font-size: 0;
-    width: 38px;
-    height: 38px;
-    padding: 10px;
-    justify-content: center;
-    border-radius: 50%;
-  }
   .arcade .studio-canvas-palette button {
     width: 34px;
     min-height: 32px;
@@ -662,10 +761,8 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .studio-floating-canvas[data-chat-open='false'][data-chat-docked='true']
-    .studio-canvas-palette {
-    left: 50%;
-    bottom: calc(var(--studio-composer-height) + 30px);
+  .arcade .studio-composer-dock .ac-composer-input {
+    font-size: 16px;
   }
   .arcade.studio-workspace .studio-floating-canvas .studio-preview-stage {
     padding: 104px 10px 62px;
