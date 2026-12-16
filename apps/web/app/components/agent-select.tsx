@@ -1,6 +1,13 @@
 'use client'
 import * as Popover from '@radix-ui/react-popover'
-import { Bot, Check, ChevronsUpDown, Search, UserRound } from 'lucide-react'
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronsUpDown,
+  Search,
+  UserRound,
+} from 'lucide-react'
 import {
   useId,
   useRef,
@@ -27,6 +34,7 @@ export function AgentSelect({
   allowNone,
   noneLabel = 'No agent — I will play',
   compact = false,
+  canvas,
   ariaLabel = 'Commons agent',
 }: {
   agents: SelectableAgent[]
@@ -37,6 +45,7 @@ export function AgentSelect({
   allowNone?: boolean
   noneLabel?: string
   compact?: boolean
+  canvas?: 'avatar' | 'header'
   ariaLabel?: string
 }) {
   const [open, setOpen] = useState(false)
@@ -95,33 +104,51 @@ export function AgentSelect({
         <button
           type="button"
           role="combobox"
-          aria-label={ariaLabel}
+          aria-label={
+            canvas && selected ? `Agent: ${label}. Change agent` : ariaLabel
+          }
           aria-expanded={open}
           aria-controls={listId}
           aria-haspopup="listbox"
           className={`agent-select-trigger ${compact ? 'is-compact' : ''}`}
+          data-canvas={canvas}
           title={label}
           disabled={disabled || (!agents.length && !allowNone)}
         >
           {selected ? (
-            <AgentAvatar agent={selected} compact={compact} />
+            <AgentAvatar
+              agent={selected}
+              compact={compact}
+              size={canvas === 'avatar' ? 26 : canvas ? 28 : undefined}
+            />
           ) : (
             <span className="agent-select-avatar">
               <Bot size={16} />
             </span>
           )}
-          <span className="agent-select-identity">
-            <span>{label}</span>
-            {!compact && selected?.modelId && <small>{selected.modelId}</small>}
-          </span>
-          <ChevronsUpDown size={14} aria-hidden />
+          {canvas !== 'avatar' && (
+            <>
+              <span className="agent-select-identity">
+                <span>{label}</span>
+                {!canvas && !compact && selected?.modelId && (
+                  <small>{selected.modelId}</small>
+                )}
+              </span>
+              {canvas ? (
+                <ChevronDown size={14} aria-hidden />
+              ) : (
+                <ChevronsUpDown size={14} aria-hidden />
+              )}
+            </>
+          )}
         </button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
           className="arcade agent-select-popover"
           aria-label="Choose a Commons agent"
-          align="start"
+          align={canvas === 'avatar' ? 'end' : 'start'}
+          side={canvas === 'avatar' ? 'top' : 'bottom'}
           sideOffset={8}
           collisionPadding={12}
           onOpenAutoFocus={(event) => {
@@ -169,7 +196,7 @@ export function AgentSelect({
                 aria-selected={agent.agentId === value}
                 onClick={() => choose(agent.agentId)}
               >
-                <AgentAvatar agent={agent} />
+                <AgentAvatar agent={agent} size={canvas ? 24 : undefined} />
                 <span className="agent-select-identity">
                   <span>{agent.name}</span>
                   {agent.modelId && <small>{agent.modelId}</small>}
@@ -189,15 +216,20 @@ export function AgentSelect({
   )
 }
 
-function AgentAvatar({
+export function AgentAvatar({
   agent,
   compact,
+  size,
 }: {
   agent: SelectableAgent
   compact?: boolean
+  size?: number
 }) {
   const [failed, setFailed] = useState<string>()
-  const src = agent.avatar
+  const src =
+    agent.avatar?.startsWith('/') && !agent.avatar.startsWith('//')
+      ? `https://www.agentcommons.io${agent.avatar}`
+      : agent.avatar
   const safe = src && (/^https?:\/\//.test(src) || /^\/(?!\/)/.test(src))
   const hue =
     [...agent.name].reduce(
@@ -212,11 +244,22 @@ function AgentAvatar({
         {
           '--art-hue': hue,
           backgroundColor: `hsl(${hue} 68% 86%)`,
+          ...(size && {
+            width: size,
+            height: size,
+            flexBasis: size,
+            fontSize: size * 0.42,
+            fontWeight: 500,
+            lineHeight: 1,
+            boxShadow: '0 0 0 1px var(--line)',
+          }),
         } as CSSProperties
       }
     >
       {safe && src !== failed ? (
         <img src={src} alt="" onError={() => setFailed(src)} />
+      ) : size ? (
+        agent.name.match(/[\p{L}\p{N}]/u)?.[0]?.toLocaleUpperCase()
       ) : (
         agent.name.slice(0, 3).toLowerCase()
       )}

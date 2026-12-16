@@ -67,6 +67,10 @@ import {
   Bot,
   Check,
   Circle,
+  Clock3,
+  ExternalLink,
+  MessageSquarePlus,
+  Minus,
   Code2,
   Download,
   EyeOff,
@@ -206,12 +210,7 @@ type BrowserEvent = {
     'kind' | 'agentId' | 'strategy' | 'strategyEpoch' | 'policyMemory'
   >
 }
-// Default panel widths. The right panel opens at its desktop minimum
-// (harmony.css); the left panel opens so that the icon rail plus the left
-// panel together match it. Only the panel grows — the rail keeps its width.
-const STUDIO_RAIL_WIDTH = 60
-const RIGHT_PANEL_WIDTH = 390
-const LEFT_PANEL_WIDTH = RIGHT_PANEL_WIDTH - STUDIO_RAIL_WIDTH
+const LEFT_PANEL_WIDTH = 330
 
 const BrowserEventRow = memo(function BrowserEventRow({
   event,
@@ -602,9 +601,11 @@ export function GameStudio({
     attachments?: GameAttachment[]
     model?: { provider: string; modelId: string }
   }>({})
-  const [leftOpen, setLeftOpen] = useState(false),
-    [rightOpen, setRightOpen] = useState(false)
-  const [chatDocked, setChatDocked] = useState(true)
+  const [leftOpen, setLeftOpen] = useState(false)
+  const [chatMode, setChatMode] = useState<'bubble' | 'composer' | 'panel'>(
+    'composer',
+  )
+  const rightOpen = chatMode === 'panel'
   const [toolPanel, setToolPanel] = useState<
     'notes' | 'history' | 'settings' | null
   >(null)
@@ -614,8 +615,7 @@ export function GameStudio({
     const collapse = () => {
       if (mobile.matches) {
         setLeftOpen(false)
-        setRightOpen(false)
-        setChatDocked(false)
+        setChatMode('bubble')
       }
     }
     collapse()
@@ -626,11 +626,10 @@ export function GameStudio({
     setLeftOpen(open)
     if (open) setToolPanel(null)
     if (open && window.matchMedia('(max-width: 850px)').matches)
-      setRightOpen(false)
+      setChatMode('bubble')
   }
   function showRightPanel(open: boolean) {
-    setRightOpen(open)
-    setChatDocked(!open)
+    setChatMode(open ? 'panel' : 'composer')
     if (open && window.matchMedia('(max-width: 850px)').matches) {
       setLeftOpen(false)
       setToolPanel(null)
@@ -1467,7 +1466,6 @@ export function GameStudio({
     const message = `Create exactly one new ${role} image asset for this project using arcade_generate_asset, role ${role}, medium quality. Description: ${JSON.stringify(description)}. Read the project for context, reuse no asset as a reference unless requested, and stop after this single image. Save it to project assets. Do not change game code, generate extra images, run a game or playtest, publish, or use Agent Computer.`
     if (copilot.approvalMode === 'manual') {
       openChat()
-      showRightPanel(true)
     }
     const completed = await runCopilot(message, [], undefined, true)
     if (!completed)
@@ -1497,7 +1495,6 @@ export function GameStudio({
     const added = current.assets.filter((asset) => !before.has(asset.id))
     if (!added.length) {
       openChat()
-      showRightPanel(true)
       throw new Error('No image was saved. Check the conversation for details.')
     }
     for (const asset of added) projectAssets.add(completed, asset)
@@ -1604,8 +1601,7 @@ export function GameStudio({
     setToolPanel(opening ? next : null)
     setLeftOpen(false)
     if (opening && window.matchMedia('(max-width: 850px)').matches) {
-      setRightOpen(false)
-      setChatDocked(false)
+      setChatMode('bubble')
     }
     if (opening && next === 'history' && project)
       void task('history', async () =>
@@ -1641,6 +1637,22 @@ export function GameStudio({
       selectWorkspaceView('game')
     })
   }
+  const agent = agents.find((item) => item.agentId === copilotId)
+  const working = busy === 'copilot' || !!copilot.activeJobId
+  const projectPicker = (variant: 'toolbar' | 'pill' | 'icon') => (
+    <ProjectSwitcher
+      variant={variant}
+      current={project}
+      accountId={user.id}
+      disabled={!!busy || dirty}
+      disabledReason={
+        dirty
+          ? 'Save changes before switching project.'
+          : 'Wait for the current task to finish.'
+      }
+      onCreate={() => router.push('/studio')}
+    />
+  )
   return (
     <main
       className="arcade studio-workspace"
@@ -1698,14 +1710,16 @@ export function GameStudio({
       )}
       <StudioFloatingShell
         chatOpen={rightOpen}
-        chatDocked={chatDocked}
+        chatDocked={chatMode === 'composer'}
+        agent={agent}
+        working={working}
+        noteCount={visibleNotes.length}
         onChat={() => {
           setToolPanel(null)
-          setChatDocked(true)
+          setChatMode('composer')
         }}
         className={logsExpanded && logsOpen ? 'studio-logs-expanded' : ''}
         leftWidth={workspaceGroup === 'files' ? 260 : LEFT_PANEL_WIDTH}
-        rightWidth={RIGHT_PANEL_WIDTH}
         toolbar={
           <>
             <div className="studio-canvas-top-left">
@@ -1735,19 +1749,7 @@ export function GameStudio({
                 canEdit={canEdit}
                 onRemove={() => void removeCurrentAsset()}
                 onDownload={() => void task('download', downloadCurrent)}
-                projectPicker={
-                  <ProjectSwitcher
-                    current={project}
-                    accountId={user.id}
-                    disabled={!user || !!busy || dirty}
-                    disabledReason={
-                      dirty
-                        ? 'Save changes before switching project.'
-                        : 'Sign in to open your projects.'
-                    }
-                    onCreate={() => router.push('/studio')}
-                  />
-                }
+                projectPicker={projectPicker('toolbar')}
               />
               <StudioChromeGroup>
                 {icon(
@@ -1828,11 +1830,8 @@ export function GameStudio({
                 )}
                 {icon(
                   <MessageSquare size={16} />,
-                  rightOpen ? 'Collapse chat' : 'Show chat',
-                  () => {
-                    openChat()
-                    showRightPanel(!rightOpen)
-                  },
+                  rightOpen ? 'Collapse chat' : 'Open Copilot',
+                  () => (rightOpen ? showRightPanel(false) : openChat()),
                   rightOpen,
                 )}
                 <details className="studio-more-actions">
@@ -2951,42 +2950,52 @@ export function GameStudio({
           rightOpen && (
             <>
               <header className="studio-chat-heading">
-                <Bot size={17} />
-                <strong>
-                  {right === 'sessions'
-                    ? 'Conversations'
-                    : agents.find((agent) => agent.agentId === copilotId)
-                        ?.name || 'Copilot'}
-                </strong>
-                <button
-                  aria-label={
-                    right === 'sessions' ? 'Back to chat' : 'Conversations'
-                  }
-                  title="Conversations"
-                  onClick={() =>
-                    setRight(right === 'sessions' ? 'copilot' : 'sessions')
-                  }
-                >
-                  <MessageSquare size={15} />
-                </button>
-                <button
-                  aria-label="New conversation"
-                  title="New conversation"
-                  disabled={!!busy || copilot.loading || !copilotId}
-                  onClick={() => {
-                    openChat()
-                    void copilot.create()
+                <AgentSelect
+                  canvas="header"
+                  agents={agents}
+                  value={copilotId}
+                  disabled={!!busy || copilot.loading}
+                  placeholder="Copilot"
+                  onChange={(id) => {
+                    setRight('copilot')
+                    setCopilotId(id)
                   }}
-                >
-                  <Plus size={15} />
-                </button>
-                <button
-                  aria-label="Collapse chat"
-                  title="Collapse chat"
-                  onClick={() => showRightPanel(false)}
-                >
-                  <X size={16} />
-                </button>
+                />
+                <div className="studio-chat-actions">
+                  {projectPicker('icon')}
+                  {icon(
+                    <Clock3 size={16} />,
+                    right === 'sessions' ? 'Back to chat' : 'Recent chats',
+                    () =>
+                      setRight(right === 'sessions' ? 'copilot' : 'sessions'),
+                    right === 'sessions',
+                  )}
+                  {copilot.sessionId && (
+                    <a
+                      href={`https://www.agentcommons.io/sessions/${encodeURIComponent(copilot.sessionId)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Open as a full chat"
+                      aria-label="Open as a full chat"
+                    >
+                      <ExternalLink size={16} />
+                    </a>
+                  )}
+                  <CanvasToolButton
+                    label="New chat"
+                    disabled={!!busy || copilot.loading || !copilotId}
+                    onClick={() => {
+                      setRight('copilot')
+                      showRightPanel(false)
+                      void copilot.create()
+                    }}
+                  >
+                    <MessageSquarePlus size={16} />
+                  </CanvasToolButton>
+                  {icon(<X size={16} />, 'Close chat', () =>
+                    showRightPanel(false),
+                  )}
+                </div>
               </header>
               {right === 'sessions' ? (
                 <CopilotSessionList
@@ -3030,7 +3039,9 @@ export function GameStudio({
                     {messages.map((m, i) => (
                       <div key={i} className={`studio-message ${m.role}`}>
                         <small>
-                          {m.role === 'user' ? 'You' : 'Arcade Copilot'}
+                          {m.role === 'user'
+                            ? 'You'
+                            : agent?.name || 'Arcade Copilot'}
                         </small>
                         {m.activities?.length ? (
                           <CopilotComputer
@@ -3042,16 +3053,6 @@ export function GameStudio({
                           />
                         ) : null}
                         <p>{m.text}</p>
-                        {m.role === 'assistant' && m.sessionId ? (
-                          <a
-                            href={`https://agentcommons.io/sessions/${encodeURIComponent(m.sessionId)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="studio-session-link"
-                          >
-                            View Commons session
-                          </a>
-                        ) : null}
                       </div>
                     ))}
                     {(busy === 'copilot' || copilot.activeJobId) && (
@@ -3243,27 +3244,24 @@ export function GameStudio({
         dock={
           <>
             <div className="studio-dock-heading">
-              <span>
-                {busy === 'copilot'
-                  ? 'Copilot is working…'
-                  : selectedAsset
-                    ? 'Ask about this asset'
-                    : 'Build with your copilot'}
-              </span>
-              <button
-                onClick={() => {
-                  openChat()
-                  showRightPanel(true)
-                }}
-              >
+              {projectPicker('pill')}
+              <button type="button" onClick={openChat}>
+                {working && (
+                  <Loader2
+                    className="ac-spin"
+                    size={14}
+                    aria-label="Copilot is working"
+                  />
+                )}
                 Show chat
               </button>
               <button
-                aria-label="Minimize composer"
-                title="Minimize composer"
-                onClick={() => setChatDocked(false)}
+                type="button"
+                aria-label="Minimize chat"
+                title="Minimize chat"
+                onClick={() => setChatMode('bubble')}
               >
-                <Minimize2 size={14} />
+                <Minus size={16} />
               </button>
             </div>
             <CopilotReview
@@ -3304,6 +3302,7 @@ export function GameStudio({
               value={prompt}
               onChange={setPrompt}
               identity={{ ...identity, agents, copilotId }}
+              chatView={rightOpen ? 'panel' : 'composer'}
               onAgentChange={setCopilotId}
               busy={!!busy || copilot.loading}
               context={
@@ -3314,7 +3313,9 @@ export function GameStudio({
               placeholder={
                 selectedAsset
                   ? `Ask about ${selectedAsset.name}…`
-                  : 'Describe your game or a change…'
+                  : copilot.sessionId && agent && !rightOpen
+                    ? `Reply to ${agent.name}`
+                    : 'Describe your game or a change…'
               }
               onSubmit={(attachments, model) => {
                 if (
@@ -3575,7 +3576,6 @@ export function GameStudio({
                   `Change the ${selectedAsset.role.replace('-', ' ')} artwork "${selectedAsset.name}": `,
                 )
                 openChat()
-                setChatDocked(true)
               }}
             >
               <Code2 size={15} />

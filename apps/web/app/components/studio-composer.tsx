@@ -176,6 +176,7 @@ export function ArcadeComposer({
   onSubmit,
   identity,
   onAgentChange,
+  chatView,
   busy,
   context,
   placeholder,
@@ -188,6 +189,7 @@ export function ArcadeComposer({
   ) => void
   identity: ReturnType<typeof useArcadeIdentity>
   onAgentChange: (id: string) => void
+  chatView?: 'composer' | 'panel'
   busy?: boolean
   context?: ReactNode
   placeholder?: string
@@ -303,14 +305,17 @@ export function ArcadeComposer({
             : 'Sign in to create with your Commons agents'
         }
         agentPicker={
-          <AgentSelect
-            compact
-            agents={identity.agents}
-            value={identity.copilotId}
-            onChange={onAgentChange}
-            disabled={!identity.user || busy}
-            ariaLabel="Agent"
-          />
+          chatView !== 'panel' && (
+            <AgentSelect
+              compact
+              canvas={chatView === 'composer' ? 'avatar' : undefined}
+              agents={identity.agents}
+              value={identity.copilotId}
+              onChange={onAgentChange}
+              disabled={!identity.user || busy}
+              ariaLabel="Agent"
+            />
+          )
         }
         models={[
           { id: '', name: `Studio default (${identity.defaultModelName})` },
