@@ -13,6 +13,7 @@ import './copilot-computer.css'
 
 const codeTools = new Set([
   'arcade_read_project',
+  'arcade_edit_live_game',
   'arcade_write_live_game',
   'arcade_write_preview_game',
   'arcade_test_game',
@@ -24,6 +25,7 @@ const codeTools = new Set([
   'testComputerBrowser',
 ])
 const writeTools = new Set([
+  'arcade_edit_live_game',
   'arcade_write_live_game',
   'arcade_write_preview_game',
 ])

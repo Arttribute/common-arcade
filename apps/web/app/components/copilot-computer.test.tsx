@@ -39,57 +39,60 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it('uses the shared computer window and updates from a real saved revision after a write', async () => {
-  await act(async () =>
-    root.render(
-      <CopilotComputer
-        activities={[activity('arcade_read_project')]}
-        live
-        projectId="prj_solo"
-        source={saved}
-      />,
-    ),
-  )
-  expect(host.querySelector('.ac-window-lights')).not.toBeNull()
-  expect(host.querySelector('textarea')!.value).toBe('previous saved game')
-  expect(host.textContent).toContain('Saved source · revision 3')
-  expect(mocks.arcade).not.toHaveBeenCalled()
-  mocks.arcade.mockResolvedValue({
-    revision: 4,
-    document: {
-      kind: 'browser',
-      files: [{ path: 'index.html', content: 'const player = "Pip";' }],
-    },
-  })
-  const activities = [activity('arcade_write_live_game', 'completed', 2)]
-  await act(async () =>
-    root.render(
-      <CopilotComputer
-        activities={activities}
-        live
-        projectId="prj_solo"
-        source={saved}
-      />,
-    ),
-  )
-  expect(mocks.arcade).toHaveBeenCalledExactlyOnceWith('projects/prj_solo')
-  expect(host.textContent).toContain('Saved source · revision 4')
-  expect(host.querySelector('textarea')!.value).toContain(
-    'const player = "Pip";',
-  )
-  expect(host.querySelector('textarea')!.readOnly).toBe(true)
-  await act(async () =>
-    root.render(
-      <CopilotComputer
-        activities={[...activities]}
-        live
-        projectId="prj_solo"
-        source={saved}
-      />,
-    ),
-  )
-  expect(mocks.arcade).toHaveBeenCalledOnce()
-})
+it.each(['arcade_write_live_game', 'arcade_edit_live_game'])(
+  'uses the shared computer window and updates from a real saved revision after %s',
+  async (tool) => {
+    await act(async () =>
+      root.render(
+        <CopilotComputer
+          activities={[activity('arcade_read_project')]}
+          live
+          projectId="prj_solo"
+          source={saved}
+        />,
+      ),
+    )
+    expect(host.querySelector('.ac-window-lights')).not.toBeNull()
+    expect(host.querySelector('textarea')!.value).toBe('previous saved game')
+    expect(host.textContent).toContain('Saved source · revision 3')
+    expect(mocks.arcade).not.toHaveBeenCalled()
+    mocks.arcade.mockResolvedValue({
+      revision: 4,
+      document: {
+        kind: 'browser',
+        files: [{ path: 'index.html', content: 'const player = "Pip";' }],
+      },
+    })
+    const activities = [activity(tool, 'completed', 2)]
+    await act(async () =>
+      root.render(
+        <CopilotComputer
+          activities={activities}
+          live
+          projectId="prj_solo"
+          source={saved}
+        />,
+      ),
+    )
+    expect(mocks.arcade).toHaveBeenCalledExactlyOnceWith('projects/prj_solo')
+    expect(host.textContent).toContain('Saved source · revision 4')
+    expect(host.querySelector('textarea')!.value).toContain(
+      'const player = "Pip";',
+    )
+    expect(host.querySelector('textarea')!.readOnly).toBe(true)
+    await act(async () =>
+      root.render(
+        <CopilotComputer
+          activities={[...activities]}
+          live
+          projectId="prj_solo"
+          source={saved}
+        />,
+      ),
+    )
+    expect(mocks.arcade).toHaveBeenCalledOnce()
+  },
+)
 
 it('keeps unapplied proposals separate from saved code and opens the real workspace', async () => {
   const open = vi.fn()

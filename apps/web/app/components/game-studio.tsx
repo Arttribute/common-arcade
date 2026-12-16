@@ -115,7 +115,7 @@ import {
 } from '@agent-commons/ui'
 import {
   assessLiveReadiness,
-  compilePresentation,
+  createPreviewCompiler,
   defaultGameDistribution,
   gameDocumentSchema,
   isBrowserGame,
@@ -1285,28 +1285,30 @@ export function GameStudio({
     document,
     runBrowserDecision,
   ])
-  const board = run?.replay.checkpoints.at(-1)?.state as
-    { board?: (string | null)[] } | undefined
-  const previewDocument = view === 'test' && run ? run.document : document
+  const testing = view === 'test'
+  const board = (
+    testing ? run?.replay.checkpoints.at(-1)?.state : undefined
+  ) as { board?: (string | null)[] } | undefined
+  const previewHidden =
+    view === 'code' || view === 'assets' || Boolean(selectedAsset)
+  // Keep a stable, runnable frame while editing. Compile the latest draft once
+  // when the creator returns to the preview, never on hidden editor keystrokes.
+  const previewDocument =
+    testing && run ? run.document : previewHidden ? project.document : document
+  const compilePreview = useMemo(createPreviewCompiler, [])
   const compiled = useMemo(() => {
     try {
-      return {
-        html: compilePresentation(
-          previewDocument,
-          view === 'test' ? board : undefined,
-          view !== 'test',
-          { managedPreview: true },
-        ),
-      }
+      return compilePreview(previewDocument, board, !testing)
     } catch (error) {
       return {
+        revision: 0,
         error:
           error instanceof Error
             ? error.message
             : 'The source could not compile.',
       }
     }
-  }, [previewDocument, view, board])
+  }, [compilePreview, previewDocument, testing, board])
   const logs = (run?.diagnostics ?? []) as unknown as Log[]
   const visibleNotes =
     project?.annotations.filter(
@@ -1335,6 +1337,12 @@ export function GameStudio({
           const p =
             !project || dirty ? await save(undefined, isCurrent) : project
           if (!isCurrent()) return
+          // A pre-build save replaces the editor's document with the parsed
+          // server response. Only edits made after that save are local changes.
+          const submittedDocument = dirty ? p.document : document
+          const submittedSource = dirty
+            ? JSON.stringify(p.document, null, 2)
+            : source
           setMessages((m) => [...m, { role: 'user', text: message }])
           setCopilotActivity([])
           const result = await arcadeCopilot(
@@ -1375,12 +1383,13 @@ export function GameStudio({
           const latest = await arcade<StudioProject>(`projects/${p.id}`)
           if (!isCurrent()) return
           const changedLocally =
-            currentDraft.current.document !== document ||
-            currentDraft.current.source !== source
+            currentDraft.current.document !== submittedDocument ||
+            currentDraft.current.source !== submittedSource
           setProject(latest)
-          if (!changedLocally && (!assetOnly || latest.revision > p.revision)) {
+          if (!changedLocally && latest.revision > p.revision) {
             setDocument(latest.document)
             setSource(JSON.stringify(latest.document, null, 2))
+            setPreviewKey((key) => key + 1)
           }
           setMessages((m) => [
             ...m,
@@ -1396,8 +1405,6 @@ export function GameStudio({
           setCopilotActivity([])
           setSelectedAssetId('')
           setView(assetOnly ? 'assets' : 'preview')
-          if (!assetOnly || latest.revision > p.revision)
-            setPreviewKey((key) => key + 1)
           setNotice(
             changedLocally
               ? `Copilot saved revision ${latest.revision}. Your unsaved local edits have been kept; review them before saving.`
@@ -1470,7 +1477,7 @@ export function GameStudio({
     if (copilot.approvalMode === 'manual') {
       const { changes } = await arcade<{
         changes: { id: string; tool: string; status: string }[]
-      }>(`projects/${completed}/copilot-changes`)
+      }>(`projects/${completed}/copilot-changes?review=1`)
       if (
         changes.some(
           (change) =>
@@ -3684,9 +3691,7 @@ export function GameStudio({
         <div
           className="studio-preview-stage"
           ref={previewStageRef}
-          hidden={
-            view === 'code' || view === 'assets' || Boolean(selectedAsset)
-          }
+          hidden={previewHidden}
           role="region"
           id={view === 'test' ? 'studio-surface-test' : 'studio-surface-game'}
           aria-label="Playable game"
@@ -3751,7 +3756,7 @@ export function GameStudio({
                   void saveInteractionRecording(recording)
                 }
                 preview={
-                  compiled.html
+                  'html' in compiled
                     ? { type: 'html', html: compiled.html }
                     : {
                         type: 'unavailable',
@@ -3765,7 +3770,7 @@ export function GameStudio({
                   !reviewingBrowserRun
                 }
                 title={`${document.title} compiled game`}
-                revision={`${previewKey}:${view === 'test' ? 'test' : 'preview'}:${run?.steps ?? 0}`}
+                revision={`${previewKey}:${compiled.revision}:${view === 'test' ? 'test' : 'preview'}:${run?.steps ?? 0}`}
               />
               {browserRun && !isManagedBrowserGame(document) ? (
                 <div
