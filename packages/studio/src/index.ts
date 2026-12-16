@@ -54,6 +54,7 @@ export type {
   StudioAnnotation,
 } from '@common-arcade/protocol'
 import {
+  browserGameDocumentSchema,
   gameDocumentSchema,
   isBrowserGame,
   isManagedBrowserGame,
@@ -416,6 +417,35 @@ const escapeHtml = (s: string) =>
         c
       ]!,
   )
+/** A one-entry cache scoped to the open editor. Metadata edits still need schema
+ * validation, but only presentation inputs require rebuilding the browser code. */
+export function createPreviewCompiler() {
+  let previous:
+    { key: string; preview: { html: string; revision: number } } | undefined
+  return (
+    document: GameDocument,
+    state?: { board?: readonly (string | null)[] },
+    interactive = true,
+  ) => {
+    if (!isBrowserGame(document))
+      return {
+        html: compilePresentation(document, state, interactive),
+        revision: 0,
+      }
+    const parsed = browserGameDocumentSchema.parse(document)
+    const { entryFile, files, dependencies, play, runtime } = parsed
+    const key = JSON.stringify([entryFile, files, dependencies, play, runtime])
+    if (previous?.key === key) return previous.preview
+    // Give changed source a fresh iframe, even when the editor was hidden.
+    const preview = {
+      html: compileBrowserPresentation(parsed, true),
+      revision: (previous?.preview.revision ?? 0) + 1,
+    }
+    previous = { key, preview }
+    return preview
+  }
+}
+
 /** No remote dependencies or host credentials. Opaque-origin sandbox in every host. */
 export function compilePresentation(
   document: GameDocument,

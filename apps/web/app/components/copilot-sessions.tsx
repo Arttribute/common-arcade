@@ -75,7 +75,9 @@ export function useProjectCopilot(
       arcade<{ sessions: Conversation[] }>(
         `projects/${projectId}/copilot-sessions`,
       ),
-      arcade<{ changes: Change[] }>(`projects/${projectId}/copilot-changes`),
+      arcade<{ changes: Change[] }>(
+        `projects/${projectId}/copilot-changes?review=1`,
+      ),
     ])
     if (current !== generation.current) return
     setSessions(history.sessions)
@@ -102,7 +104,7 @@ export function useProjectCopilot(
           arcade<Conversation>(
             `projects/${projectId}/copilot-session?agentId=${encodeURIComponent(agentId)}${session ? `&sessionId=${encodeURIComponent(session)}` : ''}`,
           )
-        const conversation = await read(selected).catch(async (cause) => {
+        const conversationRequest = read(selected).catch(async (cause) => {
           if (
             !id &&
             selected &&
@@ -116,6 +118,12 @@ export function useProjectCopilot(
           }
           throw cause
         })
+        // Starting a build waits for the active conversation and the review
+        // list. Both are scoped to this project and can load together.
+        const [conversation] = await Promise.all([
+          conversationRequest,
+          refresh(),
+        ])
         if (current !== generation.current) return
         rememberSession(conversation.sessionId ?? '')
         setActiveJobId(conversation.activeJobId ?? '')
@@ -125,7 +133,6 @@ export function useProjectCopilot(
             sessionId: conversation.sessionId,
           })),
         )
-        await refresh()
       } catch (cause) {
         if (current === generation.current)
           setError(

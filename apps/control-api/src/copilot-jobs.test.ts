@@ -2,9 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.js'
 import { MemoryDocumentStore } from './store.js'
 import { emptyBrowserDocument } from '@common-arcade/studio'
+import * as validation from './runtime-validation.js'
 
 process.env.COMMONS_IDENTITY_ISSUER = 'https://auth.agentcommons.io/api/auth'
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 type Call = { url: string; method: string; body?: any }
 const headers = {
@@ -85,7 +89,11 @@ function sse(events: unknown[]) {
 }
 
 function stubCommons(
-  options: { outage?: boolean; game?: Record<string, unknown> } = {},
+  options: {
+    outage?: boolean
+    game?: Record<string, unknown>
+    edit?: unknown
+  } = {},
 ) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', async (input: any, init: any = {}) => {
@@ -117,8 +125,10 @@ function stubCommons(
         {
           type: 'cli_tool_request',
           requestId: 'req_write',
-          tool: 'arcade_write_live_game',
-          args: options.game ?? liveGame,
+          tool: options.edit
+            ? 'arcade_edit_live_game'
+            : 'arcade_write_live_game',
+          args: options.edit ?? options.game ?? liveGame,
         },
         {
           type: 'cli_tool_request',
@@ -177,7 +187,9 @@ describe('building a game in a native Commons agent session', () => {
 
   it('passes the raw prompt and lets Arcade tool calls create the revision', async () => {
     const calls = stubCommons()
-    const { app } = setup()
+    const { app, store } = setup()
+    const smoke = vi.spyOn(validation, 'smokeTestRuntime')
+    const list = vi.spyOn(store, 'list')
     const { project, jobId } = await start(app)
     const job = await poll(app, jobId)
 
@@ -195,6 +207,23 @@ describe('building a game in a native Commons agent session', () => {
     ])
     const run = calls.find((call) => call.url.endsWith('/v1/agents/run/stream'))
     expect(run?.body.messages).toEqual([{ role: 'user', content: rawPrompt }])
+    expect(run?.body.cliContext).toContain('untouched blank starter')
+    expect(list).toHaveBeenCalledWith(`revisions:${project.id}`, '', [
+      'project.revision',
+      'project.digest',
+      'project.updatedAt',
+      'project.document.title',
+    ])
+    expect(smoke).toHaveBeenCalledTimes(1)
+    const tested = JSON.parse(
+      calls.find((call) => call.body?.requestId === 'req_test')!.body.result,
+    )
+    expect(tested).toMatchObject({
+      revision: 2,
+      liveReady: true,
+      runtimeTest: { deterministic: true },
+    })
+    expect(tested.compiledBytes).toBeGreaterThan(0)
     expect(run?.body.model).toEqual({
       provider: 'openai',
       modelId: 'gpt-6.2-sol',
@@ -205,6 +234,7 @@ describe('building a game in a native Commons agent session', () => {
       'arcade_generate_asset',
       'arcade_read_project',
       'arcade_write_live_game',
+      'arcade_edit_live_game',
       'arcade_configure_earnings',
       'arcade_test_game',
       'arcade_publish_game',
@@ -420,6 +450,135 @@ describe('project conversations and reviewed edits', () => {
     expect(response.status).toBe(202)
     return poll(app, (await response.json()).jobId)
   }
+  const edit = {
+    baseRevision: 1,
+    edits: [
+      { path: 'index.html', find: '</main>', replace: 'Score $&</main>' },
+      { path: 'main.js', find: 'cell:0', replace: 'cell:1' },
+    ],
+  }
+  async function existingGame() {
+    const app = createApp({
+      store: new MemoryDocumentStore(),
+      logRequests: false,
+    })
+    const project = await (
+      await app.request('/v1/projects', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ document: liveGame }),
+      })
+    ).json()
+    const read = async () =>
+      (await app.request(`/v1/projects/${project.id}`, { headers })).json()
+    const changes = async (query = '') =>
+      (
+        await (
+          await app.request(
+            `/v1/projects/${project.id}/copilot-changes${query}`,
+            {
+              headers,
+            },
+          )
+        ).json()
+      ).changes
+    return { app, project, read, changes }
+  }
+  it.each(['automatic', 'manual', 'read-only'])(
+    'applies a focused edit through %s permissions',
+    async (approvalMode) => {
+      const calls = stubCommons({ edit })
+      const { app, project, read, changes } = await existingGame()
+      const job = await turn(app, project.id, { approvalMode })
+      expect(job.status).toBe('ready')
+      const context = calls.find((call) =>
+        call.url.endsWith('/v1/agents/run/stream'),
+      )!.body.cliContext
+      expect(context).toContain('arcade_edit_live_game')
+      expect(context).not.toContain('untouched blank starter')
+      const result = JSON.parse(
+        calls.find((call) => call.body?.requestId === 'req_write')!.body.result,
+      )
+      if (approvalMode !== 'automatic') expect(await read()).toEqual(project)
+      if (approvalMode === 'read-only') {
+        expect(result.error).toContain('read-only')
+        expect(await changes()).toEqual([])
+        return
+      }
+      if (approvalMode === 'manual') {
+        expect(result.approvalRequired).toBe(true)
+        expect(await changes()).toMatchObject([
+          { tool: 'arcade_edit_live_game', args: edit, status: 'pending' },
+        ])
+        expect(await changes('?review=1')).toEqual(await changes())
+        const route = `/v1/projects/${project.id}/copilot-changes/${result.changeId}/approve`
+        expect(
+          (await (await app.request(route, { method: 'POST', headers })).json())
+            .status,
+        ).toBe('applied')
+        expect(await changes('?review=1')).toEqual([])
+        expect(await changes()).toMatchObject([{ status: 'applied' }])
+      } else {
+        expect(result).toMatchObject({ ok: true, revision: 2 })
+      }
+      const saved = await read()
+      expect(saved.revision).toBe(2)
+      expect(saved.document).toEqual({
+        ...project.document,
+        files: [
+          {
+            path: 'index.html',
+            content:
+              '<main id="game">Score $&</main><script src="main.js"></script>',
+          },
+          {
+            path: 'main.js',
+            content: liveGame.files[1]!.content.replace('cell:0', 'cell:1'),
+          },
+          liveGame.files[2],
+        ],
+      })
+    },
+  )
+  it.each([
+    ['ambiguous', 'main.js', 'window.arcade', 'x'],
+    ['missing', 'unknown.js', 'nope', 'y'],
+    ['syntax error', 'main.js', 'cell:0', 'cell:('],
+    [
+      'invalid rules',
+      'server.js',
+      'globalThis.arcadeGame',
+      'globalThis.missing',
+    ],
+  ])(
+    'rejects an entire proposed edit batch on %s',
+    async (_, path, find, replace) => {
+      const calls = stubCommons({
+        edit: { ...edit, edits: [edit.edits[0], { path, find, replace }] },
+      })
+      const { app, project, read, changes } = await existingGame()
+      await turn(app, project.id, { approvalMode: 'manual' })
+      expect(
+        JSON.parse(
+          calls.find((call) => call.body?.requestId === 'req_write')!.body
+            .result,
+        ).error,
+      ).toBeTruthy()
+      expect(await changes()).toEqual([])
+      expect(await read()).toEqual(project)
+    },
+  )
+  it('rejects edits based on a different saved revision', async () => {
+    const calls = stubCommons({ edit: { ...edit, baseRevision: 2 } })
+    const { app, project, read } = await existingGame()
+    await turn(app, project.id)
+    expect(
+      JSON.parse(
+        calls.find((call) => call.body?.requestId === 'req_write')!.body.result,
+      ).error,
+    ).toContain('Stale edit')
+    expect(await read()).toEqual(project)
+  })
   it('preserves the legacy conversation while independently resuming new Commons sessions', async () => {
     const calls = stubCommons()
     const originalFetch = globalThis.fetch

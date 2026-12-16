@@ -58,7 +58,9 @@ jobs:
 
       - name: Build and smoke test standalone payment container
         run: |
-          docker build -f services/payment-service/Dockerfile -t arcade-payment-preview:ci .
+          # Use the same official Node image from ECR to avoid Docker Hub limits on shared runners.
+          docker build --build-context node:22-bookworm-slim=docker-image://public.ecr.aws/docker/library/node:22-bookworm-slim \
+            -f services/payment-service/Dockerfile -t arcade-payment-preview:ci .
           docker run --detach --name arcade-payment-smoke --read-only --tmpfs /data:uid=1000,gid=1000 --tmpfs /tmp -p 127.0.0.1:14021:4021 arcade-payment-preview:ci
           trap 'docker rm --force arcade-payment-smoke' EXIT
           for attempt in $(seq 1 30); do

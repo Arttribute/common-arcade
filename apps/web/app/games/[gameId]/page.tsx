@@ -39,12 +39,6 @@ export default async function GamePage({
 }) {
   const { gameId } = await params
   const api = process.env.ARCADE_API_URL ?? 'http://localhost:4100'
-  const response = await fetch(
-    `${api}/v1/games/${encodeURIComponent(gameId)}`,
-    { cache: 'no-store' },
-  ).catch(() => undefined)
-  if (response === undefined || !response.ok) notFound()
-  const game = (await response.json()) as GameManifest
   const releaseResponse = await fetch(
     `${api}/v1/games/${encodeURIComponent(gameId)}/releases`,
     { cache: 'no-store' },
@@ -62,6 +56,21 @@ export default async function GamePage({
   const customRelease = customResponse.ok
     ? ((await customResponse.json()) as StudioRelease)
     : undefined
+  // The published release already contains its matching manifest. Only the
+  // built-in game needs a separate lookup.
+  let game = customRelease?.manifest
+  if (!game && gameId === 'gam_tictactoe1') {
+    const response = await fetch(`${api}/v1/games/${gameId}`, {
+      cache: 'no-store',
+    })
+    if (response.ok) game = (await response.json()) as GameManifest
+  }
+  if (
+    !game ||
+    game.metadata.id !== gameId ||
+    (customRelease && customRelease.id !== releaseId)
+  )
+    notFound()
   const document = customRelease?.document ?? {
     ...starterDocument,
     title: game.metadata.title,

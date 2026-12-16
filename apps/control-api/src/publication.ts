@@ -33,10 +33,31 @@ export async function setPublication(
   return next
 }
 
-export async function publishedReleases(store: DocumentStore) {
+type CatalogRelease = StoredDocument & {
+  release: Pick<
+    StudioRelease,
+    'projectId' | 'id' | 'revision' | 'manifest' | 'publishedAt'
+  >
+}
+
+export async function publishedReleases(store: DocumentStore, gameId?: string) {
+  // Studio release keys use rel_<project hex>_<revision>_<digest>. A single
+  // game page needs only this game's manifests and its current availability.
+  const key = gameId?.match(/^gam_([a-f0-9]{32})$/)?.[1]
+  const projectId = key && `prj_${key}`
   const [releases, availability] = await Promise.all([
-    store.list<ReleaseRecord>('releases'),
-    store.list<GamePublicationRecord>('game-publications'),
+    store.list<CatalogRelease>('releases', key ? `rel_${key}_` : '', [
+      'release.projectId',
+      'release.id',
+      'release.revision',
+      'release.manifest',
+      'release.publishedAt',
+    ]),
+    projectId
+      ? publicationRecord(store, projectId).then((record) =>
+          record ? [record] : [],
+        )
+      : store.list<GamePublicationRecord>('game-publications'),
   ])
   const unpublished = new Set(
     availability
@@ -46,8 +67,10 @@ export async function publishedReleases(store: DocumentStore) {
   // Pre-existing releases have no availability record and stay published.
   // DynamoDB orders release IDs lexically (revision 11 precedes revision 8).
   // All public readers use the last release per game, so order by revision.
-  const byProject = new Map<string, ReleaseRecord[]>()
+  const byProject = new Map<string, CatalogRelease[]>()
   for (const record of releases) {
+    if (projectId && record.release.projectId !== projectId) continue
+    if (gameId && record.release.manifest.metadata.id !== gameId) continue
     if (unpublished.has(record.release.projectId)) continue
     const group = byProject.get(record.release.projectId) ?? []
     group.push(record)
