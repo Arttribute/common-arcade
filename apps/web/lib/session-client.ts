@@ -3,20 +3,48 @@ import {
   sessionRefreshMarginMs,
 } from './auth-policy'
 
+export type SessionAccount = { id: string; name: string }
 type Profile = {
-  user?: { id: string; name: string } | null
+  user?: SessionAccount | null
   expiresAt?: number
   retryable?: boolean
   detail?: string
 }
 type Snapshot = { body: Profile; status: number; readAt: number }
 let cached: Snapshot | undefined
+let account: Profile['user']
+let logoutGeneration = 0
+const accountListeners = new Set<() => void>()
 let pending: Promise<Snapshot> | undefined
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let retryDelay = 2000
 export const sessionRetryEvent = 'arcade-session-retry'
 const lockName = 'commons-arcade-session-renewal'
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export function getSessionAccount() {
+  return account
+}
+export function subscribeSessionAccount(listener: () => void) {
+  accountListeners.add(listener)
+  return () => {
+    accountListeners.delete(listener)
+  }
+}
+function setAccount(next: SessionAccount | null) {
+  if (
+    account === next ||
+    (account && next && account.id === next.id && account.name === next.name)
+  )
+    return
+  account = next
+  for (const listener of accountListeners) listener()
+}
+function endSession() {
+  logoutGeneration++
+  cached = undefined
+  setAccount(null)
+}
 
 async function locked<T>(work: () => Promise<T>): Promise<T> {
   if (navigator.locks) return navigator.locks.request(lockName, work)
@@ -77,6 +105,7 @@ async function profile(minimum = 30_000): Promise<Snapshot> {
   }
   const task = locked(async () => {
     if (fresh(cached, minimum)) return cached!
+    const generation = logoutGeneration
     try {
       const response = await fetch(
         `/api/auth/session?minimumLifetimeMs=${minimum}`,
@@ -84,14 +113,15 @@ async function profile(minimum = 30_000): Promise<Snapshot> {
       )
       const body = (await response.json()) as Profile
       const next = { body, status: response.status, readAt: Date.now() }
-      if (response.ok) {
+      if (response.ok && generation === logoutGeneration) {
         cached = next
+        setAccount(body.user ?? null)
         retryDelay = 2000
         if (retryTimer) {
           clearTimeout(retryTimer)
           retryTimer = undefined
         }
-      } else retryLater()
+      } else if (!response.ok) retryLater()
       return next
     } catch {
       retryLater()
@@ -137,7 +167,7 @@ export async function sessionFetch(
     return locked(async () => {
       const result = await fetch(input, init)
       if (result.ok) {
-        cached = undefined
+        endSession()
         if (retryTimer) {
           clearTimeout(retryTimer)
           retryTimer = undefined
@@ -176,7 +206,7 @@ export async function sessionFetch(
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     if (event.key === 'arcade-session-ended') {
-      cached = undefined
+      endSession()
       window.dispatchEvent(new Event(sessionRetryEvent))
     }
   })

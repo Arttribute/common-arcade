@@ -86,6 +86,48 @@ describe('managed Studio preview', () => {
       window.arcade.observe().arcade.observations['seat-2-2'].visibleState.ball,
     ).toBe(0)
   })
+  it('reuses results and legal actions only until the next transition, with isolated rule inputs', async () => {
+    if (document.kind !== 'browser') throw new Error('Expected browser fixture')
+    const project = gameDocumentSchema.parse({
+      ...document,
+      files: document.files.map((file) =>
+        file.path === 'server.js'
+          ? {
+              ...file,
+              content: `globalThis.arcadeGame={
+          initialize:()=>({count:0}),
+          observe:s=>{
+            window.observed=(window.observed||0)+1;
+            return {visibleState:s,legalActions:[{id:'add',label:'Add to '+s.count}]}
+          },
+          validateAction:s=>{s.count=100;return null},
+          applyAction:s=>({state:{count:s.count+1}}),
+          tick:s=>({state:{count:s.count+1}}),
+          result:s=>{window.checked=(window.checked||0)+1;return s.count>=2?{score:s.count}:null}
+        };`,
+            }
+          : file,
+      ),
+    })
+    const { window, tick } = await start(true, project)
+    expect(window.checked).toBe(1)
+    const snapshot = window.arcade.observe()
+    snapshot.game.visibleState.count = 99
+    expect(window.arcade.actions()[0].label).toContain('Add to 0')
+    expect(window.observed).toBe(3) // One draw and two seats, no extra action query.
+    expect(window.checked).toBe(1)
+    expect(window.arcade.submit({ id: 'add' })).toBe(true)
+    expect(window.lastRender.count).toBe(1)
+    expect(window.arcade.actions()[0].label).toContain('Add to 1')
+    expect(window.checked).toBe(2)
+    tick()
+    const final = window.arcade.observe()
+    final.game.result.score = 99
+    expect(window.arcade.observe().game.result.score).toBe(2)
+    expect(window.arcade.actions()).toEqual([])
+    expect(window.arcade.submit({ id: 'add' })).toBe(false)
+    expect(window.checked).toBe(3)
+  })
   it('preserves prepared data, roles, and input availability from the current live contract', async () => {
     if (document.kind !== 'browser') throw new Error('Expected browser fixture')
     const project = gameDocumentSchema.parse({

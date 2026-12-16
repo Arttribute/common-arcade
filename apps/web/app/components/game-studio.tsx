@@ -4,7 +4,11 @@ import {
   reconcilePreviewPlayers,
 } from '../../lib/preview-players'
 import { supportsSoloPlay } from '../../lib/solo-play'
-import { sessionFetch, sessionRetryEvent } from '../../lib/session-client'
+import type { SessionAccount } from '../../lib/session-client'
+import {
+  invalidateStudioOverview,
+  rememberStudioSummary,
+} from '../../lib/studio-data'
 import type {
   GameAttachment,
   GameAsset,
@@ -33,9 +37,7 @@ import {
   copilotSource,
   type CopilotSource,
 } from './copilot-computer'
-import { AgentComputerPanel } from './agent-computer-panel'
 import { ThumbnailField } from './thumbnail-field'
-import { StudioCodeEditor } from './studio-code-editor'
 import { ZOOM_MAX, ZOOM_MIN, usePreviewZoom } from './preview-zoom'
 import { ExternalAgentDialog } from './external-agent-dialog'
 import { ProjectSwitcher } from './project-switcher'
@@ -53,6 +55,7 @@ import { downloadGameAsset } from './studio-project-files'
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import { ArcadeComposer, useArcadeIdentity } from './studio-composer'
 import {
@@ -112,10 +115,9 @@ import {
 } from '@agent-commons/ui'
 import {
   assessLiveReadiness,
-  compilePresentation,
+  createPreviewCompiler,
   defaultGameDistribution,
   gameDocumentSchema,
-  emptyBrowserDocument,
   isBrowserGame,
   isManagedBrowserGame,
   type GameDocument,
@@ -136,6 +138,15 @@ import {
 } from '../lib/browser-policy-feedback'
 
 type Agent = SelectableAgent
+const StudioCodeEditor = dynamic(
+  () =>
+    import('./studio-code-editor').then((module) => module.StudioCodeEditor),
+  { loading: () => <p role="status">Opening code editor…</p> },
+)
+const AgentComputerPanel = dynamic(() =>
+  import('./agent-computer-panel').then((module) => module.AgentComputerPanel),
+)
+
 type BrowserController = {
   seatId: string
   label: string
@@ -269,17 +280,23 @@ type Log = {
   source: { seatId?: string; kind: string }
   data: unknown
 }
-export function GameStudio({
-  projectId,
-  initialSession,
-  initialRunId,
-}: {
+export type GameStudioProps = {
   projectId: string
+  initialProject: StudioProject
+  user: SessionAccount
   /** Opens this copilot conversation, with its own agent, on arrival. */
   initialSession?: { sessionId: string; agentId: string }
   /** Resumes this playtest in the Testing panel on arrival. */
   initialRunId?: string
-}) {
+}
+
+export function GameStudio({
+  projectId,
+  initialProject,
+  user,
+  initialSession,
+  initialRunId,
+}: GameStudioProps) {
   const router = useRouter()
   const activeCopilotRun = useRef<AbortController | undefined>(undefined)
   useEffect(
@@ -334,7 +351,7 @@ export function GameStudio({
   }, [])
   const [browserControllers, setBrowserControllers] = useState<
     BrowserController[]
-  >(() => defaultBrowserControllers(emptyBrowserDocument))
+  >(() => defaultBrowserControllers(initialProject.document))
   async function browserDecision() {
     if (!project || dirty)
       throw new Error('Save the project before running a browser playtest.')
@@ -532,17 +549,10 @@ export function GameStudio({
       )
     }
   }
-  const identity = useArcadeIdentity()
+  const identity = useArcadeIdentity(user)
   const { zoom, zoomIn, zoomOut, resetZoom, viewportRef, frameStyle } =
     usePreviewZoom()
-  const [user, setUser] = useState<{ id: string; name: string } | null>(null)
-  const [authRetry, setAuthRetry] = useState(0)
-  useEffect(() => {
-    const retry = () => setAuthRetry((value) => value + 1)
-    window.addEventListener(sessionRetryEvent, retry)
-    return () => window.removeEventListener(sessionRetryEvent, retry)
-  }, [])
-  const [project, setProject] = useState<StudioProject>()
+  const [project, setProject] = useState(initialProject)
   const [publication, setPublication] = useState<{
     projectId: string
     isPublished: boolean
@@ -554,10 +564,11 @@ export function GameStudio({
   const [collaboratorPermission, setCollaboratorPermission] = useState<
     'test' | 'comment' | 'edit'
   >('test')
-  const [projects, setProjects] = useState<StudioProject[]>([])
-  const [document, setDocument] = useState<GameDocument>(emptyBrowserDocument)
-  const [source, setSource] = useState(
-    JSON.stringify(emptyBrowserDocument, null, 2),
+  const [document, setDocument] = useState<GameDocument>(
+    initialProject.document,
+  )
+  const [source, setSource] = useState(() =>
+    JSON.stringify(initialProject.document, null, 2),
   )
   const currentDraft = useRef({ document, source })
   currentDraft.current = { document, source }
@@ -648,7 +659,8 @@ export function GameStudio({
     setMessages,
     initialSession?.sessionId,
   )
-  const publicationProjectId = user ? project?.id : undefined
+  const publicationProjectId =
+    leftOpen && workspaceGroup === 'publishing' ? project.id : undefined
   useEffect(() => {
     let active = true
     const controller = new AbortController()
@@ -713,12 +725,15 @@ export function GameStudio({
     '',
   ])
   const file = useRef<HTMLInputElement>(null)
-  const dirty = project
-    ? JSON.stringify(project.document) !== JSON.stringify(document) ||
+  const dirty = useMemo(
+    () =>
+      (project.document !== document &&
+        JSON.stringify(project.document) !== JSON.stringify(document)) ||
       (!isBrowserGame(document) &&
         view === 'code' &&
-        source !== JSON.stringify(document, null, 2))
-    : false
+        source !== JSON.stringify(document, null, 2)),
+    [project.document, document, view, source],
+  )
   const realtimePreview =
     isBrowserGame(document) &&
     ['realtime', 'hybrid'].includes(document.play?.mode ?? '')
@@ -780,77 +795,32 @@ export function GameStudio({
       ?.permissions ?? []
   const canEdit =
     project === undefined || isOwner || myPermissions.includes('edit')
-  const load = useCallback(
-    (p: StudioProject) => {
-      setProject(p)
-      setDocument(p.document)
-      setSource(JSON.stringify(p.document, null, 2))
-      setRun(undefined)
-      setBrowserRun(undefined)
-      setBrowserRuns([])
-      setBrowserEvents([])
-      browserOutcome.current.clear()
-      setBrowserObservation(undefined)
-      setBrowserControllers(defaultBrowserControllers(p.document))
-      setBrowserPlaying(false)
-      setPlaying(false)
-      setMessages([])
-      setCopilotActivity([])
-      setBusy('')
-      setElapsed(0)
-      setDraft(undefined)
-      setView('preview')
-      setSelectedAssetId('')
-      setSelectedSourceFile('')
-      window.history.replaceState(null, '', `/studio/${p.id}`)
-    },
-    [defaultBrowserControllers],
-  )
   useEffect(() => {
-    let active = true
-    void sessionFetch('/api/auth/session')
-      .then(async (response) => {
-        const s = await response.json()
-        if (!active) return
-        if (response.ok || s.user) setUser(s.user ?? null)
-        if (!response.ok || !s.user || project?.id === projectId) return
-        const [p, result] = await Promise.all([
-          arcade<StudioProject>(`projects/${projectId}`),
-          arcade<{ projects: StudioProject[] }>('projects'),
-        ])
-        if (!active) return
-        setProjects(result.projects)
-        load(p)
-        if (isBrowserGame(p.document))
-          void arcade<{ runs: BrowserRun[] }>(
-            `projects/${projectId}/browser-runs`,
-          ).then(({ runs }) => {
-            if (active) setBrowserRuns(runs)
-          })
-        const initial = sessionStorage.getItem(`arcade-prompt:${projectId}`)
-        if (initial) {
-          sessionStorage.removeItem(`arcade-prompt:${projectId}`)
-          // The build was asked for on the home page; run it here so the
-          // creator watches it happen in the workspace it belongs to.
-          try {
-            const request = JSON.parse(initial)
-            if (typeof request.message === 'string') {
-              pendingContext.current = request
-              if (request.agentId) setCopilotId(request.agentId)
-              setPendingPrompt(request.message)
-            } else setPendingPrompt(initial)
-          } catch {
-            setPendingPrompt(initial)
-          }
-        }
-      })
-      .catch((e) => {
-        if (active) setError(e.message)
-      })
-    return () => {
-      active = false
+    rememberStudioSummary(user.id, project)
+  }, [user.id, project])
+  useEffect(() => {
+    let initial: string | null
+    try {
+      const key = `arcade-prompt:${projectId}`
+      initial = sessionStorage.getItem(key)
+      if (!initial) return
+      sessionStorage.removeItem(key)
+    } catch {
+      return
     }
-  }, [load, projectId, authRetry])
+    try {
+      const request = JSON.parse(initial)
+      if (typeof request.message === 'string') {
+        pendingContext.current = request
+        if (request.agentId) setCopilotId(request.agentId)
+        setPendingPrompt(request.message)
+        return
+      }
+    } catch {
+      // Older Studio versions stored the prompt as text.
+    }
+    setPendingPrompt(initial)
+  }, [projectId])
   useEffect(() => {
     setAgents(identity.agents)
     if (identity.copilotId)
@@ -931,17 +901,18 @@ export function GameStudio({
     isCurrent = () => true,
   ) {
     gameDocumentSchema.parse(next)
-    const p = project
-      ? await arcade<StudioProject>(`projects/${project.id}`, next, 'PUT', {
-          'If-Match': String(project.revision),
-        })
-      : await arcade<StudioProject>('projects', { document: next })
+    const p = await arcade<StudioProject>(
+      `projects/${project.id}`,
+      next,
+      'PUT',
+      {
+        'If-Match': String(project.revision),
+      },
+    )
     if (!isCurrent()) return p
     setProject(p)
     setDocument(p.document)
     setSource(JSON.stringify(p.document, null, 2))
-    setProjects((all) => [p, ...all.filter((x) => x.id !== p.id)])
-    window.history.replaceState(null, '', `/studio/${p.id}`)
     return p
   }
   async function publish() {
@@ -971,7 +942,6 @@ export function GameStudio({
       'PUT',
     )
     setProject(next)
-    setProjects((all) => [next, ...all.filter((item) => item.id !== next.id)])
   }
   function update(patch: Partial<GameDocument>) {
     setPlaying(false)
@@ -1030,6 +1000,7 @@ export function GameStudio({
     const created = await arcade<BrowserRun>(`projects/${p.id}/browser-runs`, {
       controllers,
     })
+    invalidateStudioOverview(user.id)
     setReviewingBrowserRun(false)
     setBrowserRun(created)
     setFrameDecisions(0)
@@ -1059,23 +1030,55 @@ export function GameStudio({
     )
     return created
   }
-  // A playtest opened from Recents resumes once its project and run list have
-  // loaded, so it replays against the document it was recorded on.
+  const [runHistory, setRunHistory] = useState<'idle' | 'ready' | 'error'>(
+    'idle',
+  )
+  const runHistoryRequest = useRef<Promise<{ runs: BrowserRun[] }> | undefined>(
+    undefined,
+  )
+  const testingOpen =
+    leftOpen && workspaceGroup === 'testing' && isBrowserGame(project.document)
+  useEffect(() => {
+    if (!testingOpen || runHistory !== 'idle') return
+    let active = true
+    const request = (runHistoryRequest.current ??= arcade<{
+      runs: BrowserRun[]
+    }>(`projects/${projectId}/browser-runs`))
+    void request.then(
+      ({ runs }) => {
+        if (!active) return
+        const ids = new Set(runs.map((run) => run.id))
+        setBrowserRuns((current) => [
+          ...current.filter((run) => !ids.has(run.id)),
+          ...runs,
+        ])
+        setRunHistory('ready')
+      },
+      () => {
+        runHistoryRequest.current = undefined
+        if (active) setRunHistory('error')
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [projectId, testingOpen, runHistory])
+
+  // Open the selected playtest as soon as its game is available.
   const pendingRunId = useRef(initialRunId)
   useEffect(() => {
     const runId = pendingRunId.current
-    if (!runId || !project || !browserRuns.length) return
-    const target = browserRuns.find((run) => run.id === runId)
+    if (!runId) return
     pendingRunId.current = undefined
-    if (!target) return
     setWorkspaceGroup('testing')
     showLeftPanel(true)
-    void task('resume playtest', () => resumeBrowserRun(target))
+    void task('resume playtest', () => resumeBrowserRun(runId))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, browserRuns])
-  async function resumeBrowserRun(summary: BrowserRun) {
+  }, [])
+  async function resumeBrowserRun(id: string) {
     const saved = await arcade<
       BrowserRun & {
+        projectId: string
         events: BrowserEvent[]
         telemetry?: {
           epoch: string
@@ -1083,7 +1086,9 @@ export function GameStudio({
           events: BrowserEvent[]
         }[]
       }
-    >(`studio/browser-runs/${summary.id}`)
+    >(`studio/browser-runs/${encodeURIComponent(id)}`)
+    if (saved.projectId !== project.id)
+      throw new Error('This playtest belongs to another game.')
     setReviewingBrowserRun(true)
     setBrowserRun(saved)
     setBrowserControllers(saved.controllers)
@@ -1280,28 +1285,30 @@ export function GameStudio({
     document,
     runBrowserDecision,
   ])
-  const board = run?.replay.checkpoints.at(-1)?.state as
-    { board?: (string | null)[] } | undefined
-  const previewDocument = view === 'test' && run ? run.document : document
+  const testing = view === 'test'
+  const board = (
+    testing ? run?.replay.checkpoints.at(-1)?.state : undefined
+  ) as { board?: (string | null)[] } | undefined
+  const previewHidden =
+    view === 'code' || view === 'assets' || Boolean(selectedAsset)
+  // Keep a stable, runnable frame while editing. Compile the latest draft once
+  // when the creator returns to the preview, never on hidden editor keystrokes.
+  const previewDocument =
+    testing && run ? run.document : previewHidden ? project.document : document
+  const compilePreview = useMemo(createPreviewCompiler, [])
   const compiled = useMemo(() => {
     try {
-      return {
-        html: compilePresentation(
-          previewDocument,
-          view === 'test' ? board : undefined,
-          view !== 'test',
-          { managedPreview: true },
-        ),
-      }
+      return compilePreview(previewDocument, board, !testing)
     } catch (error) {
       return {
+        revision: 0,
         error:
           error instanceof Error
             ? error.message
             : 'The source could not compile.',
       }
     }
-  }, [previewDocument, view, board])
+  }, [compilePreview, previewDocument, testing, board])
   const logs = (run?.diagnostics ?? []) as unknown as Log[]
   const visibleNotes =
     project?.annotations.filter(
@@ -1330,6 +1337,12 @@ export function GameStudio({
           const p =
             !project || dirty ? await save(undefined, isCurrent) : project
           if (!isCurrent()) return
+          // A pre-build save replaces the editor's document with the parsed
+          // server response. Only edits made after that save are local changes.
+          const submittedDocument = dirty ? p.document : document
+          const submittedSource = dirty
+            ? JSON.stringify(p.document, null, 2)
+            : source
           setMessages((m) => [...m, { role: 'user', text: message }])
           setCopilotActivity([])
           const result = await arcadeCopilot(
@@ -1352,33 +1365,32 @@ export function GameStudio({
                 if (isCurrent()) setCopilotActivity(events)
               },
               onStarted: (sessionId) => {
-                if (isCurrent()) copilot.setSessionId(sessionId)
+                if (isCurrent()) {
+                  invalidateStudioOverview(user.id)
+                  copilot.setSessionId(sessionId)
+                }
               },
             },
           ).finally(() => {
             if (!isCurrent()) return
+            invalidateStudioOverview(user.id)
             setPublicationRefresh((value) => value + 1)
-            return copilot.refresh().catch(() => undefined)
+            void copilot.refresh().catch(() => undefined)
           })
           if (!isCurrent()) return
           setElapsed(0)
           if (result.sessionId) copilot.setSessionId(result.sessionId)
-          await copilot.refresh()
-          if (!isCurrent()) return
           const latest = await arcade<StudioProject>(`projects/${p.id}`)
           if (!isCurrent()) return
           const changedLocally =
-            currentDraft.current.document !== document ||
-            currentDraft.current.source !== source
+            currentDraft.current.document !== submittedDocument ||
+            currentDraft.current.source !== submittedSource
           setProject(latest)
-          if (!changedLocally && (!assetOnly || latest.revision > p.revision)) {
+          if (!changedLocally && latest.revision > p.revision) {
             setDocument(latest.document)
             setSource(JSON.stringify(latest.document, null, 2))
+            setPreviewKey((key) => key + 1)
           }
-          setProjects((all) => [
-            latest,
-            ...all.filter((x) => x.id !== latest.id),
-          ])
           setMessages((m) => [
             ...m,
             {
@@ -1393,8 +1405,6 @@ export function GameStudio({
           setCopilotActivity([])
           setSelectedAssetId('')
           setView(assetOnly ? 'assets' : 'preview')
-          if (!assetOnly || latest.revision > p.revision)
-            setPreviewKey((key) => key + 1)
           setNotice(
             changedLocally
               ? `Copilot saved revision ${latest.revision}. Your unsaved local edits have been kept; review them before saving.`
@@ -1412,6 +1422,7 @@ export function GameStudio({
     },
     [
       projectId,
+      user.id,
       project,
       dirty,
       document,
@@ -1466,7 +1477,7 @@ export function GameStudio({
     if (copilot.approvalMode === 'manual') {
       const { changes } = await arcade<{
         changes: { id: string; tool: string; status: string }[]
-      }>(`projects/${completed}/copilot-changes`)
+      }>(`projects/${completed}/copilot-changes?review=1`)
       if (
         changes.some(
           (change) =>
@@ -1671,7 +1682,7 @@ export function GameStudio({
         ))}
         <div className="rail-account">
           <AccountMenu
-            user={!user && identity.loading ? undefined : user}
+            user={user}
             beforeSignOut={async () => {
               if (dirty) await save()
             }}
@@ -1727,7 +1738,7 @@ export function GameStudio({
                 projectPicker={
                   <ProjectSwitcher
                     current={project}
-                    projects={projects}
+                    accountId={user.id}
                     disabled={!user || !!busy || dirty}
                     disabledReason={
                       dirty
@@ -2823,13 +2834,9 @@ export function GameStudio({
                           value={browserRun?.id ?? ''}
                           disabled={!!busy}
                           onValueChange={(id) => {
-                            const selected = browserRuns.find(
-                              (run) => run.id === id,
+                            void task('resume playtest', () =>
+                              resumeBrowserRun(id),
                             )
-                            if (selected)
-                              void task('resume playtest', () =>
-                                resumeBrowserRun(selected),
-                              )
                           }}
                         >
                           {browserRuns.map((run) => (
@@ -2847,11 +2854,25 @@ export function GameStudio({
                         </Select>
                       </Field>
                     ) : null}
+                    {runHistory === 'idle' && (
+                      <p className="studio-help" role="status">
+                        Loading session history…
+                      </p>
+                    )}
+                    {runHistory === 'error' && (
+                      <button
+                        className="ui-button"
+                        type="button"
+                        onClick={() => setRunHistory('idle')}
+                      >
+                        Retry loading sessions
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
               <div hidden={workspaceGroup !== 'recordings'}>
-                {project && (
+                {workspaceGroup === 'recordings' && (
                   <div className="studio-section">
                     <SwitchField
                       checked={shareRecordings}
@@ -3670,9 +3691,7 @@ export function GameStudio({
         <div
           className="studio-preview-stage"
           ref={previewStageRef}
-          hidden={
-            view === 'code' || view === 'assets' || Boolean(selectedAsset)
-          }
+          hidden={previewHidden}
           role="region"
           id={view === 'test' ? 'studio-surface-test' : 'studio-surface-game'}
           aria-label="Playable game"
@@ -3737,7 +3756,7 @@ export function GameStudio({
                   void saveInteractionRecording(recording)
                 }
                 preview={
-                  compiled.html
+                  'html' in compiled
                     ? { type: 'html', html: compiled.html }
                     : {
                         type: 'unavailable',
@@ -3751,7 +3770,7 @@ export function GameStudio({
                   !reviewingBrowserRun
                 }
                 title={`${document.title} compiled game`}
-                revision={`${previewKey}:${view === 'test' ? 'test' : 'preview'}:${run?.steps ?? 0}`}
+                revision={`${previewKey}:${compiled.revision}:${view === 'test' ? 'test' : 'preview'}:${run?.steps ?? 0}`}
               />
               {browserRun && !isManagedBrowserGame(document) ? (
                 <div

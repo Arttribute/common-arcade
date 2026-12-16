@@ -4,9 +4,51 @@ import {
   gameDocumentSchema,
   isBrowserGame,
 } from '@common-arcade/protocol'
-import { compilePresentation } from './index.js'
+import { compilePresentation, createPreviewCompiler } from './index.js'
 import { runInNewContext } from 'node:vm'
 describe('browser game projects', () => {
+  it('keeps the preview current across metadata, source, dependency, and runtime edits', () => {
+    const compile = createPreviewCompiler()
+    const game = {
+      ...emptyBrowserDocument,
+      dependencies: { three: '0.185.1' },
+      files: [
+        {
+          path: 'index.html',
+          content:
+            '<script>import * as THREE from "three"; window.value=THREE;</script>',
+        },
+        { path: 'rules.js', content: 'globalThis.arcadeGame={};' },
+      ],
+    }
+    const first = compile(game)
+    expect(first.html).not.toContain('arcade.preview-policy.sample')
+    expect(compile({ ...game, title: 'Updated' })).toBe(first)
+    expect(() => compile({ ...game, title: 'a'.repeat(101) })).toThrow()
+    expect(
+      compile({ ...game, dependencies: { three: '0.185.2' } }).html,
+    ).toContain('three@0.185.2')
+    expect(
+      compile({
+        ...game,
+        files: [{ path: 'index.html', content: '<b>Fresh</b>' }],
+      }).html,
+    ).toContain('<b>Fresh</b>')
+    const realtime = gameDocumentSchema.parse({
+      ...game,
+      play: { ...game.play, mode: 'realtime' },
+      runtime: {
+        kind: 'sandboxed-script',
+        entryFile: 'rules.js',
+        tickRate: 30,
+      },
+    })
+    expect(compile(realtime).html).toContain('arcade.preview-policy.sample')
+    expect(compile(realtime).html).toContain('installManagedPreview')
+    const restored = compile(game)
+    expect(restored.html).toBe(first.html)
+    expect(restored.revision).toBeGreaterThan(first.revision)
+  })
   it('executes the embedded controller in the compiled sandbox with local action IDs and cancellation', async () => {
     const html = compilePresentation({
       ...emptyBrowserDocument,

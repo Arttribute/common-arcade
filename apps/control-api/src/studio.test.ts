@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.js'
 import { extractAgentJson } from './studio.js'
 import { MemoryDocumentStore } from './store.js'
@@ -26,6 +26,131 @@ describe('hosted Studio boundary', () => {
   it('rejects local identity tokens in a hosted deployment', async () => {
     const app = createApp({ allowLocalAuth: false, logRequests: false })
     expect((await app.request('/v1/projects', { headers })).status).toBe(401)
+  })
+  it('returns compact, account-scoped Studio activity with one collection read per partition', async () => {
+    const { app, store } = setup()
+    const createProject = async (title: string, auth = headers) =>
+      (
+        await app.request('/v1/projects', {
+          method: 'POST',
+          headers: auth,
+          body: JSON.stringify({
+            document: { ...emptyBrowserDocument, thumbnail, title },
+          }),
+        })
+      ).json()
+
+    const older = await createProject('An older game')
+    for (let i = 0; i < 8; i++) await createProject(`Game ${i}`)
+    const otherHeaders = {
+      ...headers,
+      Authorization: 'Bearer local:shared_owner',
+    }
+    const shared = await createProject('Shared game', otherHeaders)
+    const grant = (permissions: string[]) =>
+      app.request(`/v1/projects/${shared.id}/collaborators`, {
+        method: 'PUT',
+        headers: otherHeaders,
+        body: JSON.stringify({
+          collaborators: permissions.length
+            ? [{ actorId: 'creator_one', permissions }]
+            : [],
+        }),
+      })
+    expect((await grant(['test'])).status).toBe(200)
+
+    await store.put(
+      'commons-project-sessions:creator_one',
+      `${older.id}:agent:session`,
+      {
+        version: 1,
+        projectId: older.id,
+        sessionId: 'conversation',
+        agentId: 'agent',
+        title: 'Continue building',
+        createdAt: '2026-09-03T12:00:00Z',
+        updatedAt: '2026-09-05T12:00:00Z',
+        messages: [{ text: 'Full conversation content' }],
+      },
+    )
+    await store.put(
+      'commons-project-sessions:creator_one',
+      `${shared.id}:agent:session`,
+      {
+        version: 1,
+        projectId: shared.id,
+        sessionId: 'permitted-only-with-edit',
+        agentId: 'agent',
+        createdAt: '2026-09-04T12:00:00Z',
+      },
+    )
+    await store.put('browser-runs:creator_one', 'run', {
+      version: 1,
+      id: 'run',
+      projectId: shared.id,
+      createdAt: '2026-09-04T12:00:00Z',
+      lastEvent: { state: 'Full playtest event' },
+    })
+    await store.put('browser-runs:shared_owner', 'other-run', {
+      version: 1,
+      id: 'other-run',
+      projectId: shared.id,
+      createdAt: '2026-09-05T12:00:00Z',
+    })
+    const list = vi.spyOn(store, 'list')
+    const path = '/v1/studio/overview'
+    expect((await app.request(path)).status).toBe(401)
+    const response = await app.request(path, { headers })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    const { projects, recents } = await response.json()
+    expect(projects).toHaveLength(10)
+    expect(
+      projects.find((project: { id: string }) => project.id === older.id),
+    ).toEqual({
+      id: older.id,
+      revision: older.revision,
+      updatedAt: older.updatedAt,
+      document: {
+        title: older.document.title,
+        description: older.document.description,
+        thumbnail,
+      },
+    })
+    expect(recents).toEqual([
+      {
+        kind: 'conversation',
+        id: 'conversation',
+        agentId: 'agent',
+        projectId: older.id,
+        title: 'Continue building',
+        at: '2026-09-05T12:00:00Z',
+      },
+      {
+        kind: 'playtest',
+        id: 'run',
+        projectId: shared.id,
+        title: 'Shared game playtest',
+        at: '2026-09-04T12:00:00Z',
+      },
+    ])
+    expect(list.mock.calls.map(([partition]) => partition).sort()).toEqual([
+      'browser-runs:creator_one',
+      'commons-project-sessions:creator_one',
+      'owner:creator_one',
+      'project-memberships:creator_one',
+    ])
+    expect((await grant(['edit'])).status).toBe(200)
+    const editing = await (await app.request(path, { headers })).json()
+    expect(
+      editing.recents.map((recent: { id: string }) => recent.id),
+    ).toContain('permitted-only-with-edit')
+    expect((await grant([])).status).toBe(200)
+    const revoked = await (await app.request(path, { headers })).json()
+    expect(revoked.recents).toEqual([recents[0]])
+    expect(
+      revoked.projects.map((project: { id: string }) => project.id),
+    ).not.toContain(shared.id)
   })
   it('persists revisions across application instances and rejects stale saves', async () => {
     const { app, store } = setup()

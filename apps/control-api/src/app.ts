@@ -570,7 +570,7 @@ export function createApp(options: ControlApiOptions = {}) {
 
   app.get('/v1/games/:gameId', async (context) =>
     context.json(
-      (await publishedReleases(store))
+      (await publishedReleases(store, context.req.param('gameId')))
         .map((r) => r.release.manifest)
         .findLast((g) => g.metadata.id === context.req.param('gameId')) ??
         (context.req.param('gameId') === 'gam_tictactoe1'
@@ -581,7 +581,7 @@ export function createApp(options: ControlApiOptions = {}) {
     ),
   )
 
-  const releases = async () => {
+  const releases = async (gameId?: string) => {
     const builtin = await getTicTacToeManifest()
     return [
       {
@@ -592,7 +592,7 @@ export function createApp(options: ControlApiOptions = {}) {
         status: 'published' as const,
         profiles: builtin.spec.profiles,
       },
-      ...(await publishedReleases(store)).map(({ release: r }) => ({
+      ...(await publishedReleases(store, gameId)).map(({ release: r }) => ({
         id: r.id,
         gameId: r.manifest.metadata.id,
         version: r.manifest.metadata.version,
@@ -604,7 +604,7 @@ export function createApp(options: ControlApiOptions = {}) {
   }
   app.get('/v1/games/:gameId/releases', async (c) =>
     c.json({
-      releases: (await releases()).filter(
+      releases: (await releases(c.req.param('gameId'))).filter(
         (r) => r.gameId === c.req.param('gameId'),
       ),
       nextCursor: null,
@@ -1252,6 +1252,11 @@ function openApiDocument(serverUrl: string) {
     },
     paths: {
       '/v1/me': { get: { summary: 'Read the verified caller and scopes' } },
+      '/v1/studio/overview': {
+        get: {
+          summary: 'List accessible game summaries and recent Studio activity',
+        },
+      },
       '/v1/projects': {
         get: { summary: 'List owned projects' },
         post: { summary: 'Create a project' },
@@ -1541,6 +1546,7 @@ function openApiDocument(serverUrl: string) {
         path === '/v1/me' ||
         path.startsWith('/v1/access-keys') ||
         path.startsWith('/v1/commons') ||
+        path === '/v1/studio/overview' ||
         path.startsWith('/v1/studio/browser-runs') ||
         path.startsWith('/v1/studio/runs')
       )

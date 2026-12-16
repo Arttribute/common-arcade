@@ -33,16 +33,36 @@ function installManagedPreview(){
   const initialization={matchId:'mat_studio_preview',seed:'arcade-preview-seed',configuration:{},roster};
   const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value)}return value};
   rules.scope.arcadePrepared=freeze(clone(game.prepare?game.prepare(clone(initialization)):null));
-  let state=clone(game.initialize(clone(initialization)));
+  // Keep one serialized state per transition. Each rule still gets a private copy.
+  let snapshot=JSON.stringify(game.initialize(clone(initialization)));
+  const readState=()=>JSON.parse(snapshot);
   let elapsedMs=0,stateSequence=0,eventSequence=0,tick=0,stopped=false;
   const context=seatId=>({matchId:'mat_studio_preview',seatId,stateSequence,eventSequence,elapsedMs,authoritativeTime:new Date(elapsedMs).toISOString()});
-  const result=()=>game.result(clone(state));
-  const observe=seatId=>game.observe(clone(state),seatId,context(seatId));
-  const draw=()=>{const observation=observe(roster[0].seatId);render(observation.visibleState,{observation,inputEnabled:!stopped&&!result(),match:{id:'mat_studio_preview',status:result()?'completed':'running',seats:roster.map(s=>({id:s.seatId,role:s.role}))},preview:true})};
+  const legalBySeat=new Map;
+  let outcome,checked=false;
+  const result=()=>{if(!checked){outcome=game.result(readState());checked=true}return outcome};
+  const observe=seatId=>game.observe(readState(),seatId,context(seatId));
+  const availableFor=seatId=>legalBySeat.get(seatId)??observe(seatId).legalActions;
+  const draw=()=>{
+    if(stopped)return;
+    const observation=observe(roster[0].seatId),ended=!!result();
+    render(observation.visibleState,{observation,inputEnabled:!ended,match:{id:'mat_studio_preview',status:ended?'completed':'running',seats:roster.map(s=>({id:s.seatId,role:s.role}))},preview:true});
+  };
   let drawPending=false;const scheduleDraw=()=>{if(drawPending)return;drawPending=true;requestAnimationFrame(()=>{drawPending=false;draw()})};
-  const transition=next=>{state=clone(next.state);stateSequence++;eventSequence+=(next.events??[]).length;scheduleDraw()};
+  const transition=next=>{
+    snapshot=JSON.stringify(next.state);checked=false;legalBySeat.clear();
+    stateSequence++;eventSequence+=(next.events??[]).length;scheduleDraw();
+  };
   api.seats=()=>roster.map((s,i)=>({id:s.seatId,label:'Player '+(i+1)}));
-  api.observe=seatId=>{const o=observe(seatId);const visible={...o.visibleState};const context=visible.arcadeDecisionContext;if(context){const ids=new Map(o.legalActions.map(a=>[a.id??a.type,registerAction(a)]));visible.arcadeDecisionContext={...context,actionScores:Object.fromEntries(Object.entries(context.actionScores??{}).map(([id,score])=>[ids.get(id)??id,score])),preferredActions:(context.preferredActions??[]).map(id=>ids.get(id)??id),avoidActions:(context.avoidActions??[]).map(id=>ids.get(id)??id)}}return{...visible,visibleState:visible,feedback:o.feedback??null,result:result(),elapsedMs}};
+  api.observe=seatId=>{
+    const o=observe(seatId),visible={...o.visibleState},context=visible.arcadeDecisionContext;
+    // The policy asks for actions immediately after observations. Keep only
+    // legal actions, isolated from objects passed to presentation code.
+    legalBySeat.set(seatId,clone(o.legalActions));
+    if(context){const ids=new Map(o.legalActions.map(a=>[a.id??a.type,registerAction(a)]));visible.arcadeDecisionContext={...context,actionScores:Object.fromEntries(Object.entries(context.actionScores??{}).map(([id,score])=>[ids.get(id)??id,score])),preferredActions:(context.preferredActions??[]).map(id=>ids.get(id)??id),avoidActions:(context.avoidActions??[]).map(id=>ids.get(id)??id)}}
+    const final=result();
+    return{...visible,visibleState:visible,feedback:o.feedback??null,result:final==null?final:clone(final),elapsedMs};
+  };
   const actionIds=new Map,actionValues=new Map;let nextActionId=0;
   const registerAction=action=>{
     const key=JSON.stringify(action);let id=actionIds.get(key);
@@ -51,9 +71,11 @@ function installManagedPreview(){
   };
   api.actions=seatId=>{
     if(result())return [];
-    const available=observe(seatId).legalActions;
+    const available=availableFor(seatId);
+    const byId=new Map;
+    for(const action of available){const id=action?.id??action?.type;if(id!=null&&!byId.has(id))byId.set(id,action)}
     return available.map((action,i)=>{
-      const release=available.find(candidate=>(candidate?.id??candidate?.type)===action?.control?.releaseActionId);
+      const release=byId.get(action?.control?.releaseActionId);
       return{id:registerAction(action),label:action?.label??action?.type??('Action '+(i+1)),...(action?.control?{control:{...action.control,releaseActionId:release===undefined?undefined:registerAction(release)}}:{})};
     });
   };
@@ -62,13 +84,13 @@ function installManagedPreview(){
     const action=seatId===undefined?input:actionValues.get(input);
     seatId??=roster[0].seatId;
     if(action===undefined)return false;
-    const rejected=game.validateAction(clone(state),clone(action),context(seatId));
+    const rejected=game.validateAction(readState(),clone(action),context(seatId));
     if(rejected!==null&&rejected!==undefined&&rejected!==true)return false;
-    transition(game.applyAction(clone(state),clone(action),context(seatId)));return true;
+    transition(game.applyAction(readState(),clone(action),context(seatId)));return true;
   };
   const submit=api.step;
   api.release=seatId=>{
-    const available=observe(seatId).legalActions;
+    const available=availableFor(seatId);
     const releaseIds=new Set(available.map(action=>action?.control?.releaseActionId).filter(Boolean));
     for(const action of available)if(releaseIds.has(action?.id??action?.type))submit(registerAction(action),seatId);
   };
@@ -76,7 +98,7 @@ function installManagedPreview(){
   const deltaMs=1000/${document.runtime.tickRate};
   const timer=${document.play?.mode === 'realtime' || document.play?.mode === 'hybrid'}?setInterval(()=>{
     if(stopped||result()){clearInterval(timer);return}
-    try{const next=game.tick(clone(state),{matchId:'mat_studio_preview',tick:++tick,stateSequence,eventSequence,elapsedMs,deltaMs});elapsedMs+=deltaMs;transition(next)}
+    try{const next=game.tick(readState(),{matchId:'mat_studio_preview',tick:++tick,stateSequence,eventSequence,elapsedMs,deltaMs});elapsedMs+=deltaMs;transition(next)}
     catch(error){clearInterval(timer);window.__arcadeRuntime={status:'error',message:String(error?.message??error)}}
   },deltaMs):undefined;
   window.addEventListener('message',event=>{if(event.source===window.parent&&event.data?.type==='arcade.authoritative-state'){stopped=true;clearInterval(timer)}});

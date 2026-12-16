@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation'
-import { GameStudio } from '../../components/game-studio'
+import { StudioWorkspace } from '../../components/studio-workspace'
 export default async function GameStudioPage({
   params,
   searchParams,
@@ -11,14 +11,14 @@ export default async function GameStudioPage({
   if (!/^prj_[a-zA-Z0-9]+$/.test(gameId)) notFound()
   // Recents deep-link into a specific copilot conversation or playtest.
   return (
-    <GameStudio
+    <StudioWorkspace
       projectId={gameId}
       initialSession={
-        query.session && query.agent
+        typeof query.session === 'string' && typeof query.agent === 'string'
           ? { sessionId: query.session, agentId: query.agent }
           : undefined
       }
-      initialRunId={query.run}
+      initialRunId={typeof query.run === 'string' ? query.run : undefined}
     />
   )
 }

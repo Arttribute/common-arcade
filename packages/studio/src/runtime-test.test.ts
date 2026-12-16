@@ -36,6 +36,28 @@ const realtime = gameDocumentSchema.parse({
 }) as BrowserGameDocument
 
 describe('genre-independent managed runtime harness', () => {
+  it('uses each acknowledgement for the next scripted action within one step', async () => {
+    const result = await testGameRuntime(
+      exampleDocument,
+      await documentDigest(exampleDocument),
+      {
+        steps: 1,
+        actions: [
+          { step: 0, seat: 0, action: { id: 'signal' } },
+          { step: 0, seat: 1, action: { id: 'signal' } },
+        ],
+      },
+    )
+    expect(result.deterministic).toBe(true)
+    expect(
+      result.replay.commands.map(
+        (command) => command.action.basedOnStateSequence,
+      ),
+    ).toEqual([0, 1])
+    expect(result.replay.checkpoints.at(-1)?.state).toMatchObject({
+      signals: 2,
+    })
+  })
   it('tests cooperative turn-based games without a DOM', async () => {
     const result = await testGameRuntime(
       exampleDocument,

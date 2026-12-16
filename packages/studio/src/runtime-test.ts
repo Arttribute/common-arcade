@@ -55,6 +55,12 @@ export async function testGameRuntime(
   const warnings = new Set<string>()
   const observationHashes: string[][] = []
   const runs = []
+  const decisionInterval = Math.max(
+    1,
+    Math.round(
+      document.runtime.tickRate / (document.play?.maxDecisionsPerSecond ?? 2),
+    ),
+  )
   for (let attempt = 0; attempt < 2; attempt++) {
     const game = await compileGame(document, 'rel_runtime_test', digest)
     const match = await AuthoritativeMatch.create({
@@ -79,8 +85,24 @@ export async function testGameRuntime(
           'Headless test exceeded 10 seconds. Reduce steps or runtime cost.',
         )
       const tickStarted = performance.now()
-      for (const seat of roster) {
+      const actions =
+        input.actions?.filter((action) => action.step === step) ?? []
+      const chooseActions =
+        !input.actions && (!game.advanceTick || step % decisionInterval === 0)
+      let stateSequence = 0
+      for (const [index, seat] of roster.entries()) {
         const observation = match.observation(seat.seatId)
+        stateSequence = observation.stateSequence
+        if (chooseActions) {
+          const legal = observation.legalActions
+          const decision = seatDecisions[index]!++
+          if (legal.length)
+            actions.push({
+              step,
+              seat: index,
+              action: legal[decision % legal.length]!,
+            })
+        }
         observations.push(await sha256(canonicalJson(observation)))
         if (observation.feedback == null)
           warnings.add(
@@ -102,30 +124,8 @@ export async function testGameRuntime(
             )
         }
       }
-      const scripted = input.actions?.filter((action) => action.step === step)
-      const actions =
-        scripted ??
-        roster.flatMap((seat, index) => {
-          if (
-            game.advanceTick &&
-            step %
-              Math.max(
-                1,
-                Math.round(
-                  document.runtime.tickRate /
-                    (document.play?.maxDecisionsPerSecond ?? 2),
-                ),
-              ) !==
-              0
-          )
-            return []
-          const legal = match.observation(seat.seatId).legalActions
-          const action = legal[seatDecisions[index]!++ % legal.length]
-          return action === undefined ? [] : [{ seat: index, action }]
-        })
       for (const entry of actions) {
         const seat = roster[entry.seat]!
-        const observation = match.observation(seat.seatId)
         const result = await match.submitAction(
           {
             actionId: `act_runtime_${++sequence}`,
@@ -133,11 +133,14 @@ export async function testGameRuntime(
             seatId: seat.seatId,
             controlLease: 'headless-test',
             clientSequence: sequence,
-            basedOnStateSequence: observation.stateSequence,
+            basedOnStateSequence: stateSequence,
             payload: entry.action,
           },
           match.getOwnershipEpoch(),
         )
+        // The acknowledgement carries the current sequence even after rejection.
+        // The next seat can submit without another sandbox observation.
+        stateSequence = result.stateSequence
         if (input.actions && result.disposition === 'rejected')
           throw new Error(`Step ${step}, seat ${entry.seat}: ${result.detail}`)
       }

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { starterDocument } from '@common-arcade/studio'
 import { LocalArcadePlatform } from '@common-arcade/match-worker-service'
 import { createApp } from './app.js'
@@ -254,6 +254,29 @@ it('uses publication CAS to reject stale publish/unpublish reversals', async () 
     setPublication(store, 'prj_game', true, { ...first, isPublished: false }),
   ).rejects.toBeInstanceOf(StoreConflict)
   expect((await publicationRecord(store, 'prj_game'))?.isPublished).toBe(false)
+})
+
+it('looks up one published game without reading unrelated releases or game source', async () => {
+  const { app, store, platform, project, release } = await setup()
+  try {
+    const list = vi.spyOn(store, 'list')
+    const get = vi.spyOn(store, 'get')
+    const path = `/v1/games/${release.manifest.metadata.id}`
+    expect((await app.request(path)).status).toBe(200)
+    expect(
+      (await (await app.request(`${path}/releases`)).json()).releases,
+    ).toMatchObject([{ id: release.id }])
+    expect(list).toHaveBeenCalledTimes(2)
+    for (const [partition, prefix, fields] of list.mock.calls) {
+      expect(partition).toBe('releases')
+      expect(prefix).toBe(`rel_${project.id.slice(4)}_`)
+      expect(fields).toContain('release.manifest')
+      expect(fields).not.toContain('release.document')
+    }
+    expect(get).toHaveBeenCalledWith('game-publications', project.id)
+  } finally {
+    platform.close()
+  }
 })
 
 it('serves the highest published revision and its payment settings after revision 9', async () => {
