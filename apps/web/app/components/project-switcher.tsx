@@ -1,6 +1,6 @@
 'use client'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
-import { Check, ChevronsUpDown, Plus, Search } from 'lucide-react'
+import { Check, ChevronsUpDown, FolderClosed, Plus, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import type { StudioProject } from '@common-arcade/protocol'
@@ -18,12 +18,14 @@ import { useStudioOverview, warmStudioProject } from '../../lib/studio-data'
  */
 export function ProjectSwitcher({
   current,
+  variant = 'toolbar',
   accountId,
   disabled = false,
   disabledReason,
   onCreate,
 }: {
   current?: StudioProject
+  variant?: 'toolbar' | 'pill' | 'icon'
   accountId: string
   disabled?: boolean
   disabledReason?: string
@@ -47,15 +49,32 @@ export function ProjectSwitcher({
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
-          className="project-switcher-trigger"
+          className={
+            variant === 'toolbar'
+              ? 'project-switcher-trigger'
+              : `studio-chat-project is-${variant}`
+          }
+          aria-label={
+            variant === 'toolbar' ? undefined : `Switch project: ${title}`
+          }
           disabled={disabled}
           title={disabled ? disabledReason : 'Switch project'}
         >
-          <span className="project-switcher-art" aria-hidden>
-            <GameArtwork title={title} src={current?.document.thumbnail} />
-          </span>
-          <span className="project-switcher-name">{title}</span>
-          <ChevronsUpDown size={14} aria-hidden />
+          {variant === 'toolbar' ? (
+            <span className="project-switcher-art" aria-hidden>
+              <GameArtwork title={title} src={current?.document.thumbnail} />
+            </span>
+          ) : (
+            <FolderClosed
+              size={variant === 'icon' ? 16 : 14}
+              strokeWidth={1.75}
+              aria-hidden
+            />
+          )}
+          {variant !== 'icon' && (
+            <span className="project-switcher-name">{title}</span>
+          )}
+          {variant === 'toolbar' && <ChevronsUpDown size={14} aria-hidden />}
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
@@ -64,6 +83,7 @@ export function ProjectSwitcher({
         <PopoverPrimitive.Content
           className="arcade project-switcher-popover"
           align="start"
+          side={variant === 'pill' ? 'top' : 'bottom'}
           sideOffset={6}
         >
           <div className="project-switcher-search">
