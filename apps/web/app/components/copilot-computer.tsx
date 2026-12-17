@@ -143,13 +143,15 @@ export function CopilotComputer({
   if (!relevant.length) return steps
   const status = pending
     ? 'Awaiting approval'
-    : failed
-      ? 'Needs attention'
-      : live
-        ? latest?.status === 'running'
-          ? latest.label
-          : 'Working on your game'
-        : 'Build activity'
+    : latest?.status === 'approved'
+      ? 'Change approved'
+      : failed
+        ? 'Needs attention'
+        : live
+          ? latest?.status === 'running'
+            ? latest.label
+            : 'Working on your game'
+          : 'Build activity'
   const computerTool = /Computer|computer/.test(latest?.tool ?? '')
   const open = computerTool && onOpenComputer ? onOpenComputer : onOpenCode
   return (
