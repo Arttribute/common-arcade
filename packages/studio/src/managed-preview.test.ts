@@ -38,11 +38,20 @@ const document = gameDocumentSchema.parse({
 })
 
 describe('managed Studio preview', () => {
-  async function start(preview = true, project = document) {
+  async function start(
+    preview = true,
+    project = document,
+    browser?: {
+      Image: new () => unknown
+      append: (element: unknown) => void
+      createElement: () => unknown
+    },
+  ) {
     const window: any = {
       fetch: vi.fn(),
       parent: {},
       addEventListener: vi.fn(),
+      Image: browser?.Image,
     }
     let tick: () => void = () => {}
     const html = compilePresentation(project, undefined, true, {
@@ -52,7 +61,11 @@ describe('managed Studio preview', () => {
     await runInNewContext(script, {
       window,
       location: { origin: 'null' },
-      document: { body: { innerText: '' }, addEventListener: vi.fn() },
+      document: {
+        body: { innerText: '', append: browser?.append },
+        createElement: browser?.createElement,
+        addEventListener: vi.fn(),
+      },
       setInterval: (fn: () => void) => {
         tick = fn
         return 1
@@ -66,9 +79,64 @@ describe('managed Studio preview', () => {
       Response,
       URL,
       setTimeout,
+      clearTimeout,
     })
     return { window, tick: () => tick() }
   }
+  it('redraws the first scene with its decoded external sprite', async () => {
+    if (document.kind !== 'browser') throw new Error('Expected browser fixture')
+    const project = {
+      ...document,
+      files: document.files.map((file) =>
+        file.path === 'main.js'
+          ? {
+              ...file,
+              content: `const sprite = new window.Image();
+                sprite.src = 'https://art.example.test/player.png';
+                window.sprite = sprite;
+                let spriteReady = false;
+                sprite.addEventListener('load', () => { spriteReady = true; });
+                window.arcade = { render: state => {
+                  window.lastRender = { ...state, spriteReady };
+                } };`,
+            }
+          : file,
+      ),
+    }
+    let sprite!: Sprite
+    class Sprite extends EventTarget {
+      complete = false
+      fetchPriority = 'auto'
+
+      constructor() {
+        super()
+        sprite = this
+      }
+
+      decode = vi.fn(async () => {})
+    }
+    const status = { setAttribute: vi.fn(), style: {}, remove: vi.fn() }
+    let showStatus!: () => void
+    const loading = new Promise<void>((resolve) => (showStatus = resolve))
+    const append = vi.fn(showStatus)
+    const startup = start(true, project, {
+      Image: Sprite,
+      append,
+      createElement: () => status,
+    })
+    await loading
+    expect(append).toHaveBeenCalledWith(status)
+    expect(status.remove).not.toHaveBeenCalled()
+    expect(sprite.decode).not.toHaveBeenCalled()
+    sprite.complete = true
+    sprite.dispatchEvent(new Event('load'))
+    const { window } = await startup
+    expect(window.sprite.fetchPriority).toBe('high')
+    expect(window.Image).toBe(Sprite)
+    expect(window.lastRender).toMatchObject({ ticks: 0, spriteReady: true })
+    expect(window.__arcadeRuntime.status).toBe('ready')
+    expect(status.remove).toHaveBeenCalledOnce()
+  })
   it('renders initialized state and exposes validated actions for humans and agents', async () => {
     const { window, tick } = await start()
     expect(window.__arcadeRuntime).toEqual({ status: 'ready' })
