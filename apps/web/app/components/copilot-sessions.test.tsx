@@ -2,10 +2,13 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { arcade } from '../../lib/api'
+import { arcade, ArcadeApiError } from '../../lib/api'
 import { CopilotReview, type useProjectCopilot } from './copilot-sessions'
 
-vi.mock('../../lib/api', () => ({ arcade: vi.fn() }))
+vi.mock('../../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api')>()),
+  arcade: vi.fn(),
+}))
 type Copilot = ReturnType<typeof useProjectCopilot>
 const pending = {
   id: 'change',
@@ -17,7 +20,7 @@ const pending = {
 }
 let container: HTMLDivElement
 let root: Root
-const onApplied = vi.fn(async () => {})
+const onReviewed = vi.fn(async () => {})
 const refresh = vi.fn(async () => {})
 const onReviewing = vi.fn()
 
@@ -37,7 +40,7 @@ afterEach(async () => {
 async function render(
   dirty = false,
   change = pending,
-  options: { staleRefresh?: boolean; additional?: Copilot['changes'] } = {},
+  options: { staleChange?: boolean; additional?: Copilot['changes'] } = {},
 ) {
   function Harness() {
     const [changes, setChanges] = useState<Copilot['changes']>([
@@ -65,13 +68,11 @@ async function render(
       setError,
       updateChange: (next) =>
         setChanges((current) =>
-          current.map((item) => (item.id === next.id ? next : item)),
+          current.map((item) =>
+            item.id === next.id ? (options.staleChange ? change : next) : item,
+          ),
         ),
-      refresh: async () => {
-        await refresh()
-        if (options.staleRefresh)
-          setChanges([change, ...(options.additional ?? [])])
-      },
+      refresh,
     }
     return (
       <CopilotReview
@@ -79,7 +80,7 @@ async function render(
         projectId="project"
         busy={false}
         dirty={dirty}
-        onApplied={onApplied}
+        onReviewed={onReviewed}
         onReviewing={onReviewing}
       />
     )
@@ -133,8 +134,13 @@ describe('manual proposal decisions', () => {
     )
     expect(arcade).not.toHaveBeenCalled()
   })
-  it('approves once, reloads the saved game, and removes the pending card', async () => {
-    vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })
+  it('uses the approved project in one request and removes the pending card', async () => {
+    const applied = {
+      ...pending,
+      status: 'applied',
+      project: { id: 'project', revision: 2 },
+    }
+    vi.mocked(arcade).mockResolvedValue(applied)
     await render()
     await act(async () => {
       const approve = button('Approve')
@@ -143,10 +149,14 @@ describe('manual proposal decisions', () => {
     })
     expect(arcade).toHaveBeenCalledTimes(1)
     expect(arcade).toHaveBeenCalledWith(
-      'projects/project/copilot-changes/change/approve',
+      'projects/project/copilot-changes/change/approve?includeProject=1',
       {},
+      'POST',
+      {},
+      expect.any(AbortSignal),
     )
-    expect(onApplied).toHaveBeenCalledTimes(1)
+    expect(onReviewed).toHaveBeenCalledExactlyOnceWith(applied)
+    expect(refresh).not.toHaveBeenCalled()
     expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.querySelector('.copilot-review')).toBeNull()
     expect(
@@ -155,8 +165,9 @@ describe('manual proposal decisions', () => {
     expect(container.textContent).toContain('Change approved and saved.')
     expect(onReviewing).toHaveBeenLastCalledWith(false)
   })
-  it('allows rejection with unsaved edits and never reloads the game', async () => {
-    vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'rejected' })
+  it('allows rejection with unsaved edits and no reload', async () => {
+    const rejected = { ...pending, status: 'rejected' }
+    vi.mocked(arcade).mockResolvedValue(rejected)
     await render(true)
     expect(button('Approve').disabled).toBe(true)
     expect(button('Reject').disabled).toBe(false)
@@ -164,8 +175,12 @@ describe('manual proposal decisions', () => {
     expect(arcade).toHaveBeenCalledWith(
       'projects/project/copilot-changes/change/reject',
       {},
+      'POST',
+      {},
+      expect.any(AbortSignal),
     )
-    expect(onApplied).not.toHaveBeenCalled()
+    expect(onReviewed).toHaveBeenCalledExactlyOnceWith(rejected)
+    expect(refresh).not.toHaveBeenCalled()
     expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.querySelector('.copilot-review')).toBeNull()
     expect(container.textContent).toContain('Proposal rejected.')
@@ -186,15 +201,17 @@ describe('manual proposal decisions', () => {
     expect(container.textContent).not.toContain('[object Object]')
     expect(button('Approve').disabled).toBe(true)
     expect(button('Reject').disabled).toBe(false)
-    expect(onApplied).not.toHaveBeenCalled()
+    expect(onReviewed).not.toHaveBeenCalled()
     vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'rejected' })
     await act(async () => button('Reject').click())
     expect(container.querySelector('.copilot-change')).toBeNull()
   })
   it('preserves a pending proposal and unlocks its buttons after a request failure', async () => {
-    vi.mocked(arcade).mockRejectedValue(
-      new Error('The game changed after this proposal.'),
-    )
+    vi.mocked(arcade)
+      .mockRejectedValueOnce(
+        new ArcadeApiError('The game changed after this proposal.', 409),
+      )
+      .mockResolvedValueOnce(pending)
     await render()
     await act(async () => button('Approve').click())
     expect(container.textContent).toContain(
@@ -202,25 +219,50 @@ describe('manual proposal decisions', () => {
     )
     expect(button('Reject').disabled).toBe(false)
     expect(onReviewing).toHaveBeenLastCalledWith(false)
-    expect(onApplied).not.toHaveBeenCalled()
+    expect(onReviewed).not.toHaveBeenCalled()
   })
-  it('does not restore an accepted proposal when refreshing history fails', async () => {
-    vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })
-    refresh.mockRejectedValueOnce(new Error('Could not refresh history.'))
+  it('automatically checks the proposal when approval is already in progress', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(arcade)
+        .mockResolvedValueOnce({ ...pending, status: 'applying' })
+        .mockResolvedValueOnce({ ...pending, status: 'applied' })
+      await render()
+      await act(async () => button('Approve').click())
+      expect(button('Check status').disabled).toBe(true)
+      expect(container.textContent).toContain('Applying change…')
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+      expect(arcade).toHaveBeenCalledTimes(2)
+      expect(arcade).toHaveBeenLastCalledWith(
+        'projects/project/copilot-changes/change',
+        undefined,
+        'GET',
+        {},
+        expect.any(AbortSignal),
+      )
+      expect(onReviewed).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('.copilot-change')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('recovers a saved approval when the approval response is lost', async () => {
+    vi.mocked(arcade)
+      .mockRejectedValueOnce(new ArcadeApiError('Temporary gateway error', 502))
+      .mockResolvedValueOnce({ ...pending, status: 'applied' })
     await render()
     await act(async () => button('Approve').click())
-    expect(onApplied).toHaveBeenCalledTimes(1)
+    expect(arcade).toHaveBeenCalledTimes(2)
+    expect(onReviewed).toHaveBeenCalledTimes(1)
     expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.textContent).toContain('Change approved and saved.')
-    expect(container.textContent).toContain('Could not refresh history.')
   })
-  it('keeps a settled review out of the footer when a refresh returns stale pending data', async () => {
+  it('keeps the settled review hidden if an earlier request returns pending data', async () => {
     vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })
-    await render(false, pending, { staleRefresh: true })
+    await render(false, pending, { staleChange: true })
     await act(async () => button('Approve').click())
     expect(container.querySelector('.copilot-change')).toBeNull()
     expect(container.querySelector('.copilot-review')).toBeNull()
-    expect(onApplied).toHaveBeenCalledTimes(1)
   })
   it('clears the resolved review while leaving other decisions available', async () => {
     vi.mocked(arcade).mockResolvedValue({ ...pending, status: 'applied' })

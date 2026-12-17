@@ -44,11 +44,13 @@ export type CopilotActivity = {
   sequence: number
   type: 'status' | 'tool'
   label: string
-  status?: string
   tool?: string
+  status?: string
+  changeId?: string
   timestamp: string
 }
 export type CopilotResult = {
+  jobId: string
   response: string
   projectRevision: number
   agentId: string
@@ -99,6 +101,7 @@ export async function arcadeCopilot(
     options.onUpdate?.(job.events ?? [])
     if (job.status === 'ready')
       return {
+        jobId: started.jobId,
         response: job.response ?? 'Done.',
         projectRevision: job.projectRevision ?? 0,
         agentId: job.agentId ?? request.agentId,

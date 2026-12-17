@@ -14,6 +14,8 @@ import { errorMessage } from '../../lib/error-message'
 import { Select, SelectOption } from './ui/select'
 import { SwitchField } from './ui/switch'
 import { Field } from './ui/field'
+import type { StudioProject } from '@common-arcade/protocol'
+import type { GameAsset } from '../../lib/game-assets'
 
 type Message = { role: 'user' | 'assistant'; text: string; sessionId?: string }
 type Conversation = {
@@ -27,12 +29,15 @@ type Conversation = {
 type Change = {
   id: string
   sessionId: string
+  buildId?: string
   tool: string
-  args: unknown
+  args?: unknown
   baseRevision: number
   status: string
-  result?: { error?: unknown }
+  result?: { error?: unknown; revision?: number; asset?: GameAsset }
 }
+export type ReviewedChange = Change & { project?: StudioProject }
+const approvalCheckDelays = [1000, 2000, 4000, 8000, 12000, 16000]
 export type ApprovalMode = 'manual' | 'automatic' | 'read-only'
 
 export function useProjectCopilot(
@@ -241,7 +246,9 @@ export function useProjectCopilot(
     changes,
     updateChange: (change: Change) =>
       setChanges((current) =>
-        current.map((item) => (item.id === change.id ? change : item)),
+        current.map((item) =>
+          item.id === change.id ? { ...item, ...change } : item,
+        ),
       ),
     loading: loading || Boolean(activeJobId),
     activeJobId,
@@ -336,18 +343,18 @@ export function CopilotReview({
   projectId,
   busy,
   dirty,
-  onApplied,
+  onReviewed,
   onReviewing,
 }: {
   copilot: ReturnType<typeof useProjectCopilot>
   projectId: string
   busy: boolean
   dirty: boolean
-  onApplied: () => Promise<void>
+  onReviewed: (change: ReviewedChange) => Promise<void>
   onReviewing: (value: boolean) => void
 }) {
   const [applying, setApplying] = useState('')
-  const reviewing = useRef(false)
+  const reviewing = useRef<AbortController | null>(null)
   const [reviewStatus, setReviewStatus] = useState('')
   const [expanded, setExpanded] = useState('')
   const [settled, setSettled] = useState<Set<string>>(() => new Set())
@@ -363,23 +370,68 @@ export function CopilotReview({
     setExpanded('')
     setSettled(new Set())
   }, [projectId, copilot.sessionId])
-  async function review(change: Change, action: 'approve' | 'reject') {
+  useEffect(() => () => reviewing.current?.abort(), [projectId])
+  async function review(
+    change: Change,
+    action: 'approve' | 'reject' | 'check',
+  ) {
     if (reviewing.current || disabled || (action === 'approve' && dirty)) return
-    reviewing.current = true
+    const controller = new AbortController()
+    const { signal } = controller
+    reviewing.current = controller
     setApplying(change.id)
     setReviewStatus('')
     onReviewing(true)
     copilot.setError('')
+    const path = `projects/${projectId}/copilot-changes/${change.id}`
+    const readStatus = () =>
+      arcade<ReviewedChange>(path, undefined, 'GET', {}, signal)
     try {
-      const result = await arcade<Change>(
-        `projects/${projectId}/copilot-changes/${change.id}/${action}`,
-        {},
-      )
-      if (result.status === 'applied' || result.status === 'rejected') {
+      let result = await (action === 'check'
+        ? readStatus()
+        : arcade<ReviewedChange>(
+            `${path}/${action}${action === 'approve' ? '?includeProject=1' : ''}`,
+            {},
+            'POST',
+            {},
+            signal,
+          ).catch(async (cause) => {
+            // A dropped response or conflicting claim can leave approval
+            // running on the server. Read its status before surfacing an error.
+            if (
+              signal.aborted ||
+              action !== 'approve' ||
+              (cause instanceof ArcadeApiError &&
+                cause.status !== 409 &&
+                cause.status < 500)
+            )
+              throw cause
+            const status = await readStatus().catch(() => {
+              throw cause
+            })
+            if (status.status === 'pending') throw cause
+            return status
+          }))
+      if (signal.aborted) return
+      if (result.status === 'applying') {
+        setReviewStatus('Applying change…')
+        copilot.updateChange(result)
+        for (const delay of approvalCheckDelays) {
+          await new Promise((resolve) => setTimeout(resolve, delay))
+          if (signal.aborted) return
+          result = await readStatus()
+          if (result.status !== 'applying') break
+        }
+        if (signal.aborted) return
+      }
+      const { project, ...decision } = result
+      if (decision.status === 'applied' || decision.status === 'rejected') {
+        await onReviewed(result)
+        if (signal.aborted) return
         setSettled((current) => new Set([...current, change.id]))
         setExpanded('')
       }
-      copilot.updateChange(result)
+      copilot.updateChange(decision)
       if (result.status === 'failed')
         throw new Error(
           errorMessage(
@@ -389,23 +441,24 @@ export function CopilotReview({
         )
       if (result.status === 'applied') {
         setReviewStatus('Change approved and saved.')
-        await onApplied()
       } else if (result.status === 'rejected') {
         setReviewStatus('Proposal rejected. The game was not changed.')
       } else if (result.status === 'applying') {
-        setReviewStatus(
-          'This change is being applied. Reload the conversation to check its status.',
-        )
+        setReviewStatus('The change is still being applied.')
       }
-      await copilot.refresh()
     } catch (cause) {
-      copilot.setError(
-        cause instanceof Error ? cause.message : 'Could not review change.',
-      )
+      if (!signal.aborted)
+        copilot.setError(
+          cause instanceof Error ? cause.message : 'Could not review change.',
+        )
     } finally {
-      reviewing.current = false
-      setApplying('')
-      onReviewing(false)
+      if (reviewing.current === controller) {
+        reviewing.current = null
+        if (!signal.aborted) {
+          setApplying('')
+          onReviewing(false)
+        }
+      }
     }
   }
   const showReview = Boolean(
@@ -501,12 +554,14 @@ export function CopilotReview({
               )}
               {change.status === 'applying' && (
                 <p role="status" className="copilot-change-note">
-                  Applying change…{' '}
+                  {applying === change.id
+                    ? 'Applying change…'
+                    : 'Approval is in progress.'}{' '}
                   <button
                     disabled={disabled}
-                    onClick={() => void copilot.choose(copilot.sessionId)}
+                    onClick={() => void review(change, 'check')}
                   >
-                    Reload conversation
+                    Check status
                   </button>
                 </p>
               )}
