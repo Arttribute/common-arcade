@@ -22,7 +22,7 @@ export function managedPreviewRuntime(document: BrowserGameDocument): string {
     )
     .map((seat, i) => ({ ...seat, seatId: `seat-${i + 1}` }))
   return `
-function installManagedPreview(){
+async function installManagedPreview(){
   const rules=(()=>{const globalThis={arcadePrepared:null};${source}\n;return {game:globalThis.arcadeGame,scope:globalThis}})();
   const game=rules.game;
   const api=window.arcade;
@@ -95,6 +95,8 @@ function installManagedPreview(){
     for(const action of available)if(releaseIds.has(action?.id??action?.type))submit(registerAction(action),seatId);
   };
   draw();
+  const loadingArtwork=artwork.wait(scheduleDraw);
+  if(loadingArtwork){await loadingArtwork;draw()}
   const deltaMs=1000/${document.runtime.tickRate};
   const timer=${document.play?.mode === 'realtime' || document.play?.mode === 'hybrid'}?setInterval(()=>{
     if(stopped||result()){clearInterval(timer);return}
@@ -103,6 +105,6 @@ function installManagedPreview(){
   },deltaMs):undefined;
   window.addEventListener('message',event=>{if(event.source===window.parent&&event.data?.type==='arcade.authoritative-state'){stopped=true;clearInterval(timer)}});
 }
-installManagedPreview();
+await installManagedPreview();
 `
 }
