@@ -107,6 +107,7 @@ type CopilotActivity = {
   label: string
   status?: string
   tool?: string
+  changeId?: string
   timestamp: string
 }
 type BuildChecks = {
@@ -143,6 +144,19 @@ type CopilotChange = StoredDocument & {
   createdAt: string
   status: 'pending' | 'applying' | 'applied' | 'rejected' | 'failed'
   result?: unknown
+}
+
+function reviewedChange(change: CopilotChange, project?: StudioProject) {
+  const { args: _args, ...review } = change
+  if (
+    change.status === 'applied' &&
+    project &&
+    (isGameWrite(change.tool) ||
+      change.tool === 'arcade_configure_earnings' ||
+      change.tool === 'arcade_publish_game')
+  )
+    return { ...review, project }
+  return review
 }
 const mutatingCopilotTools = new Set([
   'arcade_generate_asset',
@@ -1702,22 +1716,35 @@ export function createStudioApi(
           : changes,
     })
   })
+  app.get('/v1/projects/:id/copilot-changes/:changeId', async (c) => {
+    const p = await authenticate(c.req.header('Authorization'), 'projects:read')
+    const projectId = c.req.param('id')
+    const change = await store.get<CopilotChange>(
+      `copilot-changes:${p.id}`,
+      `${projectId}:${c.req.param('changeId')}`,
+    )
+    const { project } = await owned(p.id, projectId, 'view')
+    if (!change) throw new CopilotRequestError(404, 'Change not found.')
+    return c.json(reviewedChange(change, project))
+  })
   app.post('/v1/projects/:id/copilot-changes/:changeId/:action', async (c) => {
     const p = await authenticate(
       c.req.header('Authorization'),
       'projects:write',
     )
-    const { project } = await owned(p.id, c.req.param('id'))
+    const projectId = c.req.param('id')
     const action = z.enum(['approve', 'reject']).parse(c.req.param('action'))
     const partition = `copilot-changes:${p.id}`
-    const key = `${project.id}:${c.req.param('changeId')}`
+    const key = `${projectId}:${c.req.param('changeId')}`
     const change = await store.get<CopilotChange>(partition, key)
+    const { project } = await owned(p.id, projectId)
     if (!change) throw new CopilotRequestError(404, 'Change not found.')
+    const includeProject = c.req.query('includeProject') === '1'
     if (
       change.status !== 'pending' &&
       !(action === 'reject' && change.status === 'failed')
     )
-      return c.json(change)
+      return c.json(includeProject ? reviewedChange(change, project) : change)
     if (action === 'reject') {
       const next = {
         ...change,
@@ -1739,6 +1766,7 @@ export function createStudioApi(
       status: 'applying' as const,
     }
     await store.put(partition, key, claimed, change.version)
+    let savedProject: StudioProject | undefined
     const result = JSON.parse(
       await executeArcadeCopilotTool(
         p,
@@ -1751,6 +1779,9 @@ export function createStudioApi(
           operationId: change.id,
           agentId: change.agentId,
           sessionId: change.sessionId,
+          onProjectSaved: (saved) => {
+            savedProject = saved
+          },
         },
       ),
     )
@@ -1761,7 +1792,9 @@ export function createStudioApi(
       result,
     }
     await store.put(partition, key, next, claimed.version)
-    return c.json(next)
+    return c.json(
+      includeProject ? reviewedChange(next, savedProject ?? project) : next,
+    )
   })
   app.post('/v1/projects/:id/copilot', async (c) => {
     const p = await authenticate(
@@ -2129,6 +2162,7 @@ export function createStudioApi(
                 status: 'running',
               })
               let result: string
+              let changeId: string | undefined
               const mutationProject = mutatingCopilotTools.has(tool)
                 ? (await owned(p.id, job.projectId)).project
                 : undefined
@@ -2198,6 +2232,7 @@ export function createStudioApi(
                     `${project.id}:${change.id}`,
                     change,
                   )
+                  changeId = change.id
                   result = JSON.stringify({
                     approvalRequired: true,
                     changeId: change.id,
@@ -2248,6 +2283,7 @@ export function createStudioApi(
                 type: 'tool',
                 tool,
                 label: copilotToolLabel(tool),
+                ...(changeId ? { changeId } : {}),
                 status: result.includes('"error"')
                   ? 'failed'
                   : result.includes('"approvalRequired"')
@@ -2358,11 +2394,12 @@ export function createStudioApi(
     tool: string,
     rawArgs: unknown,
     expectedRevision?: number,
-    assetContext?: {
+    context?: {
       buildId: string
       operationId: string
       agentId: string
       sessionId?: string
+      onProjectSaved?: (project: StudioProject) => void
     },
     checks?: BuildChecks,
   ) {
@@ -2370,11 +2407,10 @@ export function createStudioApi(
       const args =
         typeof rawArgs === 'string' ? JSON.parse(rawArgs) : (rawArgs ?? {})
       if (tool === 'arcade_generate_asset') {
-        if (!assetContext)
-          throw new Error('An image build context is required.')
+        if (!context) throw new Error('An image build context is required.')
         return JSON.stringify({
           ok: true,
-          asset: await assets.generate(p, projectId, args, assetContext),
+          asset: await assets.generate(p, projectId, args, context),
         })
       }
       if (tool === 'arcade_read_project') {
@@ -2455,6 +2491,7 @@ export function createStudioApi(
         }
         await revision(project)
         await save(record, project)
+        context?.onProjectSaved?.(project)
         if (checks && tool !== 'arcade_write_preview_game')
           checks.validated = {
             revision: project.revision,
@@ -2502,6 +2539,7 @@ export function createStudioApi(
         await releaseManifest(project, 'rel_earnings_validation')
         await revision(project)
         await save(record, project)
+        context?.onProjectSaved?.(project)
         return JSON.stringify({
           ok: true,
           revision: project.revision,
@@ -2620,7 +2658,8 @@ export function createStudioApi(
             publishedAt: new Date().toISOString(),
           }
           await store.put('releases', releaseId, { version: 1, release })
-          await save(record, { ...project, releaseId })
+          const published = await save(record, { ...project, releaseId })
+          context?.onProjectSaved?.(published)
         }
         await setPublication(store, project.id, true, availability)
         return JSON.stringify({

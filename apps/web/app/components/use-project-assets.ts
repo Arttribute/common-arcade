@@ -4,11 +4,7 @@ import { arcade, ArcadeApiError } from '../../lib/api'
 import type { GameAsset } from '../../lib/game-assets'
 const EMPTY_ASSETS: GameAsset[] = []
 
-export function useProjectAssets(
-  projectId?: string,
-  revision?: number,
-  refreshKey?: number,
-) {
+export function useProjectAssets(projectId?: string, refreshKey?: number) {
   const currentProjectId = useRef(projectId)
   currentProjectId.current = projectId
   const [bundle, setBundle] = useState<{
@@ -45,7 +41,7 @@ export function useProjectAssets(
     return () => {
       active = false
     }
-  }, [projectId, revision, refreshKey])
+  }, [projectId, refreshKey])
   async function remove(id: string) {
     if (!projectId) return
     await arcade(`projects/${projectId}/assets/${id}`, undefined, 'DELETE')

@@ -30,6 +30,7 @@ import {
   CopilotSessionList,
   CopilotSettings,
   copilotSessionTitle,
+  type ReviewedChange,
   useProjectCopilot,
 } from './copilot-sessions'
 import {
@@ -569,19 +570,15 @@ export function GameStudio({
   const [source, setSource] = useState(() =>
     JSON.stringify(initialProject.document, null, 2),
   )
-  const currentDraft = useRef({ document, source })
-  currentDraft.current = { document, source }
+  const currentDraft = useRef({ project, document, source })
+  currentDraft.current = { project, document, source }
   const approvalDraft = useRef(currentDraft.current)
   const [view, setView] = useState<'preview' | 'code' | 'test' | 'assets'>(
     'preview',
   )
   const [selectedAssetId, setSelectedAssetId] = useState('')
   const [selectedSourceFile, setSelectedSourceFile] = useState('')
-  const projectAssets = useProjectAssets(
-    project?.id,
-    project?.revision,
-    publicationRefresh,
-  )
+  const projectAssets = useProjectAssets(project.id, publicationRefresh)
   const selectedAsset = projectAssets.assets.find(
     (asset) => asset.id === selectedAssetId,
   )
@@ -647,6 +644,7 @@ export function GameStudio({
       role: 'user' | 'assistant'
       text: string
       sessionId?: string
+      jobId?: string
       durationSeconds?: number
       activities?: CopilotActivity[]
       source?: CopilotSource
@@ -1315,6 +1313,72 @@ export function GameStudio({
         a.revision ===
         (view === 'test' && run ? run.revision : project.revision),
     ) ?? []
+  async function applyCopilotReview(change: ReviewedChange) {
+    let latest = change.project
+    if (change.status === 'applied') {
+      if (change.result?.asset)
+        projectAssets.add(projectId, change.result.asset)
+      const publicationChanged =
+        change.tool === 'arcade_publish_game' ||
+        change.tool === 'arcade_unpublish_game'
+      if (publicationChanged) setPublicationRefresh((value) => value + 1)
+      // Read the saved project when an older control API returns only its revision.
+      if (
+        !latest &&
+        (change.result?.revision !== undefined ||
+          change.tool === 'arcade_publish_game')
+      )
+        latest = await arcade<StudioProject>(`projects/${projectId}`)
+      if (latest && latest.id === projectId) {
+        const draft = currentDraft.current
+        if (latest.revision >= draft.project.revision) setProject(latest)
+        if (latest.revision > draft.project.revision) {
+          if (
+            draft.document === approvalDraft.current.document &&
+            draft.source === approvalDraft.current.source &&
+            !dirty
+          ) {
+            setDocument(latest.document)
+            setSource(JSON.stringify(latest.document, null, 2))
+            setPreviewKey((key) => key + 1)
+            setNotice('')
+          } else
+            setNotice(
+              `Revision ${latest.revision} was saved. Your unsaved local edits have been kept; review them before saving.`,
+            )
+        }
+      }
+    }
+    const approvedSource = latest ? copilotSource(latest) : undefined
+    setMessages((current) =>
+      current.map((message) => {
+        if (!message.activities || message.sessionId !== change.sessionId)
+          return message
+        const index = message.activities.findLastIndex(
+          (activity) =>
+            activity.status === 'pending-approval' &&
+            (activity.changeId === change.id ||
+              (!activity.changeId &&
+                change.buildId &&
+                message.jobId === change.buildId &&
+                activity.tool === change.tool)),
+        )
+        if (index < 0) return message
+        return {
+          ...message,
+          source: approvedSource ?? message.source,
+          activities: message.activities.map((activity, i) =>
+            i === index
+              ? {
+                  ...activity,
+                  status: change.status === 'applied' ? 'approved' : 'rejected',
+                }
+              : activity,
+          ),
+        }
+      }),
+    )
+  }
   /** One raw user turn runs in a durable Commons session. Arcade project
    * changes arrive through tool calls and are already authoritative revisions. */
   const runCopilot = useCallback(
@@ -1379,7 +1443,16 @@ export function GameStudio({
           if (!isCurrent()) return
           setElapsed(0)
           if (result.sessionId) copilot.setSessionId(result.sessionId)
-          const latest = await arcade<StudioProject>(`projects/${p.id}`)
+          const unchanged =
+            result.projectRevision === p.revision &&
+            !result.events.some(
+              (activity) =>
+                activity.tool === 'arcade_publish_game' &&
+                activity.status === 'completed',
+            )
+          const latest = unchanged
+            ? p
+            : await arcade<StudioProject>(`projects/${p.id}`)
           if (!isCurrent()) return
           const changedLocally =
             currentDraft.current.document !== submittedDocument ||
@@ -1396,6 +1469,7 @@ export function GameStudio({
               role: 'assistant',
               text: result.response,
               sessionId: result.sessionId,
+              jobId: result.jobId,
               durationSeconds: result.durationSeconds,
               activities: result.events,
               source: copilotSource(latest),
@@ -3273,30 +3347,7 @@ export function GameStudio({
                 if (reviewing) approvalDraft.current = currentDraft.current
                 setBusy(reviewing ? 'approval' : '')
               }}
-              onApplied={async () => {
-                setPublicationRefresh((value) => value + 1)
-                const latest = await arcade<StudioProject>(
-                  `projects/${projectId}`,
-                )
-                setProject(latest)
-                if (latest.revision === project?.revision) {
-                  setNotice('')
-                  return
-                }
-                if (
-                  currentDraft.current.document ===
-                    approvalDraft.current.document &&
-                  currentDraft.current.source === approvalDraft.current.source
-                ) {
-                  setDocument(latest.document)
-                  setSource(JSON.stringify(latest.document, null, 2))
-                  setPreviewKey((key) => key + 1)
-                  setNotice('')
-                } else
-                  setNotice(
-                    `Revision ${latest.revision} was saved. Your unsaved local edits have been kept; review them before saving.`,
-                  )
-              }}
+              onReviewed={applyCopilotReview}
             />
             <ArcadeComposer
               value={prompt}

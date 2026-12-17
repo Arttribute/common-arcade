@@ -682,10 +682,24 @@ describe('project conversations and reviewed edits', () => {
       baseRevision: 1,
       sessionId: job.sessionId,
     })
-    const route = `/v1/projects/${project.id}/copilot-changes/${change.id}/approve`
+    expect(job.events).toContainEqual(
+      expect.objectContaining({
+        status: 'pending-approval',
+        changeId: change.id,
+      }),
+    )
+    const statusRoute = `/v1/projects/${project.id}/copilot-changes/${change.id}`
+    const route = `${statusRoute}/approve`
+    expect(
+      (await (await app.request(statusRoute, { headers })).json()).status,
+    ).toBe('pending')
     const results = await Promise.all(
       [0, 1].map(() =>
-        app.request(route, { method: 'POST', headers, body: '{}' }),
+        app.request(`${route}?includeProject=1`, {
+          method: 'POST',
+          headers,
+          body: '{}',
+        }),
       ),
     )
     expect(results.some((response) => response.ok)).toBe(true)
@@ -694,13 +708,22 @@ describe('project conversations and reviewed edits', () => {
     ).json()
     expect(saved.revision).toBe(2)
     expect(saved.document.title).toBe('Live Lines')
-    expect(
-      (
-        await (
-          await app.request(route, { method: 'POST', headers, body: '{}' })
-        ).json()
-      ).status,
-    ).toBe('applied')
+    const decisions = await Promise.all(
+      results.map((response) => response.json()),
+    )
+    expect(decisions).toContainEqual(
+      expect.objectContaining({ status: 'applied', project: saved }),
+    )
+    const afterApproval = await (
+      await app.request(statusRoute, { headers })
+    ).json()
+    expect(afterApproval).toMatchObject({ status: 'applied', project: saved })
+    expect(afterApproval.args).toBeUndefined()
+    const legacy = await (
+      await app.request(route, { method: 'POST', headers, body: '{}' })
+    ).json()
+    expect(legacy).toMatchObject({ status: 'applied', args: change.args })
+    expect(legacy.project).toBeUndefined()
     expect(
       (
         await (

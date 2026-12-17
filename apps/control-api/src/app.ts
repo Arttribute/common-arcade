@@ -1304,6 +1304,11 @@ function openApiDocument(serverUrl: string) {
       '/v1/projects/{id}/copilot-changes': {
         get: { summary: 'Review proposed Copilot changes for this game' },
       },
+      '/v1/projects/{id}/copilot-changes/{changeId}': {
+        get: {
+          summary: 'Read the status and saved revision of a Copilot proposal',
+        },
+      },
       '/v1/projects/{id}/copilot-changes/{changeId}/{action}': {
         post: { summary: 'Approve or reject a version-bound Copilot proposal' },
       },
