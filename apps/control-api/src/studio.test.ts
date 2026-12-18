@@ -202,6 +202,46 @@ describe('hosted Studio boundary', () => {
     expect(published.status).toBe(422)
     expect((await published.json()).code).toBe('THUMBNAIL_REQUIRED')
   })
+  it('saves and publishes a full-size game with its required thumbnail', async () => {
+    const { app } = setup()
+    const sourceBytes = exampleDocument.files.reduce(
+      (sum, file) => sum + Buffer.byteLength(file.content),
+      0,
+    )
+    const document = {
+      ...exampleDocument,
+      files: [
+        ...exampleDocument.files,
+        { path: 'style.css', content: ' '.repeat(120_000 - sourceBytes) },
+      ],
+    }
+    const created = await app.request('/v1/projects', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ document }),
+    })
+    expect(created.status).toBe(201)
+    const project = await created.json()
+    const cover = 'data:image/webp;base64,' + 'A'.repeat(89_976)
+    const saved = await app.request(`/v1/projects/${project.id}`, {
+      method: 'PUT',
+      headers: { ...headers, 'If-Match': '1' },
+      body: JSON.stringify({ ...document, thumbnail: cover }),
+    })
+    expect(saved.status).toBe(200)
+    const revision = await saved.json()
+    expect(revision.digest).not.toBe(project.digest)
+    const published = await app.request(`/v1/projects/${project.id}/publish`, {
+      method: 'POST',
+      headers: { ...headers, 'If-Match': String(revision.revision) },
+      body: '{}',
+    })
+    expect(published.status).toBe(201)
+    const release = await published.json()
+    expect(release.digest).toBe(revision.digest)
+    expect(release.document.files).toEqual(document.files)
+    expect(release.manifest.metadata.thumbnail).toBe(cover)
+  })
   it('publishes an immutable game discoverable to unauthenticated clients', async () => {
     const { app } = setup()
     const p = await (

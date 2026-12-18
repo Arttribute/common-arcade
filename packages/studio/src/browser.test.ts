@@ -1,12 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import {
   emptyBrowserDocument,
+  exampleDocument,
   gameDocumentSchema,
   isBrowserGame,
 } from '@common-arcade/protocol'
-import { compilePresentation, createPreviewCompiler } from './index.js'
+import {
+  assessLiveReadiness,
+  compilePresentation,
+  createPreviewCompiler,
+} from './index.js'
 import { runInNewContext } from 'node:vm'
 describe('browser game projects', () => {
+  it('keeps a working preview and publish readiness when a creator adds cover art', () => {
+    const compile = createPreviewCompiler()
+    const game = {
+      ...exampleDocument,
+      files: [
+        ...exampleDocument.files,
+        { path: 'style.css', content: '/* test */'.repeat(8500) },
+      ],
+    }
+    const preview = compile(game)
+    const covered = {
+      ...game,
+      thumbnail: 'data:image/webp;base64,' + 'A'.repeat(80_000),
+    }
+    expect(compile(covered)).toBe(preview)
+    expect(assessLiveReadiness(covered).liveReady).toBe(true)
+  })
   it('keeps the preview current across metadata, source, dependency, and runtime edits', () => {
     const compile = createPreviewCompiler()
     const game = {
