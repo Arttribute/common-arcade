@@ -44,7 +44,7 @@ Create a durable workspace with `POST /v1/projects` and `{ "document": ... }` be
 }
 ```
 
-Use HTML, CSS, JavaScript, TypeScript, JSX or TSX with local module imports. Declare engine/UI libraries in optional `dependencies`, mapping npm root package names to exact semver versions. The browser resolves them through esm.sh; include React dependencies when using JSX. Keep all authored source files in the project; current source limit is 120 KB / 60 files. Media belongs in separately hosted assets. Include instructions, controls, restart, score/outcome feedback and responsive presentation.
+Use HTML, CSS, JavaScript, TypeScript, JSX or TSX with local module imports. Declare engine/UI libraries in optional `dependencies`, mapping npm root package names to exact semver versions. The browser resolves them through esm.sh. Include React dependencies when using JSX. Keep all authored source files in the project. Up to 60 files can share 120,000 UTF-8 bytes of `content` before JSON escaping. The thumbnail and other game settings have a separate 120 KB allowance. Keep the entire JSON request within 256 KiB. Store media in Project assets. Include instructions, controls, restart, score/outcome feedback and responsive presentation.
 
 Fetch the project before changing it. `PUT /v1/projects/{id}` takes the entire document and `If-Match: {revision}`. On 409, reload and reconcile rather than overwrite. Publishing is `POST /v1/projects/{id}/publish` with the same revision header; it produces an immutable release. Report saved/published state only after successful responses.
 

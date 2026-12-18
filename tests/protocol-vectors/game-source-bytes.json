@@ -1,0 +1,7 @@
+{
+  "files": [
+    { "path": "index.html", "content": "\"\\\n" },
+    { "path": "text.txt", "content": "é🎮!" }
+  ],
+  "sourceBytes": 10
+}

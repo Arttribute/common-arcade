@@ -14,6 +14,7 @@ import {
 import { Hono } from 'hono'
 import { z } from 'zod'
 import {
+  GAME_SOURCE_LIMITS,
   platformGameMonetizationSchema,
   gameDistributionSchema,
   browserGameDocumentSchema,
@@ -2463,7 +2464,7 @@ export function createStudioApi(
               title: document.title,
             })),
           liveReadiness: assessLiveReadiness(project.document),
-          limits: { sourceBytes: 120000, files: 60 },
+          limits: GAME_SOURCE_LIMITS,
           previewPath: `/studio/${project.id}`,
         })
       }

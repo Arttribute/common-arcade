@@ -64,9 +64,14 @@ keeps the existing behavior of opening a project the caller already has access t
 ```
 
 Use HTML, CSS, JavaScript, TypeScript, JSX, or TSX with local module imports.
-Declare engine/UI libraries in `dependencies` (npm root package name → exact
-semver); the browser resolves them through esm.sh. Keep source under 120 KB /
-60 files; host media assets separately.
+Declare engine and UI libraries in `dependencies` using the npm root package
+name and exact version. The browser resolves them through esm.sh.
+
+You can use up to 60 files with **120,000 UTF-8 bytes (120 KB)** of source in
+total. Studio counts each file's `content` before JSON escaping. The publishing
+thumbnail and other game settings have a separate 120 KB allowance. Put images
+and audio in **Project assets** to keep them out of your source files. The
+complete JSON request must fit within 256 KiB.
 
 1. `POST /v1/projects` with `{ "document": ... }` creates the project.
 2. `PUT /v1/projects/{id}` with `If-Match: {revision}` saves an edit. On

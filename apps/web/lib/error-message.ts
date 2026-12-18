@@ -11,7 +11,12 @@ export function errorMessage(
         .map((item) => describe(item, depth + 1))
         .filter(Boolean)
         .join('; ')
-    if (input instanceof Error) return input.message
+    if (input instanceof Error) {
+      // Zod serializes issues into Error.message, including internal codes.
+      if ('issues' in input && Array.isArray(input.issues))
+        return describe(input.issues, depth + 1)
+      return input.message
+    }
     if (typeof input !== 'object') return ''
     const record = input as Record<string, unknown>
     const message = describe(

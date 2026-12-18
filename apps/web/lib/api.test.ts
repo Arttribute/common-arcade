@@ -1,10 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  emptyBrowserDocument,
+  gameDocumentSchema,
+} from '@common-arcade/protocol'
 import { arcade, ArcadeApiError } from './api'
 import { errorMessage } from './error-message'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('readable API and Copilot errors', () => {
+  it('shows the actual source size and remedy for local Studio validation errors', () => {
+    const result = gameDocumentSchema.safeParse({
+      ...emptyBrowserDocument,
+      files: [{ path: 'index.html', content: 'é'.repeat(60_001) }],
+    })
+    const message = errorMessage(result.error)
+    expect(message).toContain('120,002 bytes')
+    expect(message).toContain('120,000 bytes')
+    expect(message).toContain('Project assets')
+    expect(message).not.toContain('"code"')
+  })
   it.each([
     [
       {

@@ -4,6 +4,8 @@ import {
   reconcilePreviewPlayers,
 } from '../../lib/preview-players'
 import { supportsSoloPlay } from '../../lib/solo-play'
+import { errorMessage } from '../../lib/error-message'
+import { GAME_SOURCE_LIMITS, gameSourceBytes } from '@common-arcade/protocol'
 import type { SessionAccount } from '../../lib/session-client'
 import {
   invalidateStudioOverview,
@@ -884,7 +886,7 @@ export function GameStudio({
       await fn()
     } catch (e) {
       if (!isCurrent()) return
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorMessage(e))
       setPlaying(false)
       setBrowserPlaying(false)
     } finally {
@@ -1299,10 +1301,7 @@ export function GameStudio({
     } catch (error) {
       return {
         revision: 0,
-        error:
-          error instanceof Error
-            ? error.message
-            : 'The source could not compile.',
+        error: errorMessage(error, 'The source could not compile.'),
       }
     }
   }, [compilePreview, previewDocument, testing, board])
@@ -1635,11 +1634,8 @@ export function GameStudio({
   ])
   const sourceSize = useMemo(() => {
     if (!isBrowserGame(document)) return ''
-    const bytes = document.files.reduce(
-      (total, file) => total + new TextEncoder().encode(file.content).length,
-      0,
-    )
-    return bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`
+    const bytes = gameSourceBytes(document.files)
+    return `${bytes.toLocaleString('en-US')} / ${GAME_SOURCE_LIMITS.sourceBytes.toLocaleString('en-US')} bytes`
   }, [document])
   const icon = (
     node: React.ReactNode,
@@ -2127,6 +2123,11 @@ export function GameStudio({
                         </Button>
                       )}
                     </div>
+                    {!liveReadiness.liveReady && (
+                      <p className="studio-help" role="status">
+                        {liveReadiness.blockers[0]}
+                      </p>
+                    )}
                     <p className="studio-help">
                       {supportsSoloPlay(document)
                         ? 'Solo game: players open it directly in their browser, with no sign-in or live lobby.'
@@ -3811,7 +3812,7 @@ export function GameStudio({
                     ? { type: 'html', html: compiled.html }
                     : {
                         type: 'unavailable',
-                        error: `The source could not compile: ${compiled.error} Check the entry file and local imports, or ask your copilot to fix the project.`,
+                        error: compiled.error,
                       }
                 }
                 interactive={
