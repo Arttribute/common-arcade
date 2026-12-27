@@ -374,20 +374,24 @@ describe('building a game in a native Commons agent session', () => {
     expect(await read()).not.toHaveProperty('response')
 
     send({ type: 'token', phase: 'commentary', content: 'Thinking aloud.' })
-    send({ type: 'token', content: 'Take the centre' })
+    send({ type: 'token', content: 'I will read the rules.' })
     await vi.waitFor(async () =>
       expect(await read()).toMatchObject({
         status: 'running',
-        response: 'Take the centre',
+        response: 'I will read the rules.',
       }),
     )
+
+    // Words written after a tool start a new paragraph.
+    send({ type: 'toolStart', toolName: 'invoke_skill' })
+    send({ type: 'token', content: 'Take the centre' })
 
     send({ type: 'token', content: ' square.' })
     send({ type: 'final' })
     stream.close()
     expect(await poll(app, jobId)).toMatchObject({
       status: 'ready',
-      response: 'Take the centre square.',
+      response: 'I will read the rules.\n\nTake the centre square.',
     })
   })
 

@@ -2105,6 +2105,8 @@ export function createStudioApi(
       let finished = false
       let reconnects = 0
       let wordsSavedAt = 0
+      // The agent may write a line, use a tool, then write again.
+      let usedTool = false
       // Lets the studio show the reply while it is written. The finished reply
       // is saved on its own, so a missed save here only delays some words.
       const saveWords = async () => {
@@ -2127,7 +2129,7 @@ export function createStudioApi(
           enabled:
             job.computerEnabled === true && job.approvalMode !== 'read-only',
         },
-        cliContext: `Common Arcade Studio project ${job.projectId}, current revision ${observedRevision}, is connected through the supplied arcade_* tools. ${projectContext} Answer questions normally and only edit when asked. Editing permission is ${job.approvalMode ?? 'automatic'}. In manual mode, writes are proposals until the user approves them. Stop after a valid proposal. Tests only apply to saved revisions. Build new games with arcade_write_live_game using browser presentation files plus a sandboxed authoritative server module. Never replace the request with a grid game. After saving, require arcade_test_game to return liveReady true. ${ASSET_GUIDANCE} Project assets: ${JSON.stringify(projectAssets)}`,
+        cliContext: `Common Arcade Studio project ${job.projectId}, current revision ${observedRevision}, is connected through the supplied arcade_* tools. ${projectContext} Only edit when asked. Answer a question straight away: do not load a skill for it, and only read the project if the answer depends on its code. Before you start on a change, tell the creator in one short sentence what you are about to do. Editing permission is ${job.approvalMode ?? 'automatic'}. In manual mode, writes are proposals until the user approves them. Stop after a valid proposal. Tests only apply to saved revisions. Build new games with arcade_write_live_game using browser presentation files plus a sandboxed authoritative server module. Never replace the request with a grid game. After saving, require arcade_test_game to return liveReady true. ${ASSET_GUIDANCE} Project assets: ${JSON.stringify(projectAssets)}`,
         // Preview-only writing is not even exposed during an ordinary build.
         // This makes authoritative hosting the default execution path rather
         // than a convention the model may accidentally ignore.
@@ -2162,11 +2164,15 @@ export function createStudioApi(
             if (typeof event.runId === 'string' && event.runId)
               runId = event.runId
             if (typeof event.seq === 'number' && event.seq <= after) continue
-            if (
+            if (event.type === 'toolStart') usedTool = true
+            else if (
               event.type === 'token' &&
               typeof event.content === 'string' &&
               (!event.phase || event.phase === 'final_answer')
             ) {
+              if (usedTool && response.trim())
+                response = `${response.trimEnd()}\n\n`
+              usedTool = false
               response += event.content
               if (Date.now() - wordsSavedAt >= COPILOT_WORDS_INTERVAL_MS)
                 await saveWords()
@@ -2177,6 +2183,7 @@ export function createStudioApi(
               const tool = String(event.tool ?? event.toolName ?? '')
               const requestId = String(event.requestId ?? '')
               await saveWords()
+              usedTool = true
               await activity({
                 type: 'tool',
                 tool,
