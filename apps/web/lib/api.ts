@@ -58,6 +58,28 @@ export type CopilotResult = {
   durationSeconds: number
   events: CopilotActivity[]
 }
+/** A turn as the studio reads it while the agent works. */
+export type CopilotJob = {
+  status: 'running' | 'ready' | 'failed'
+  error?: string
+} & Partial<CopilotResult>
+/**
+ * Paces the checks on a running turn. They are quick while the first words are
+ * due and whenever something just changed, and slow during a long build.
+ */
+export function copilotPollPace(startedAt = Date.now()) {
+  let changedAt = startedAt
+  let seen = ''
+  return (job?: Pick<CopilotJob, 'response' | 'events'>, now = Date.now()) => {
+    const latest = job?.events?.at(-1)
+    const state = `${job?.response?.length ?? 0}:${latest?.sequence ?? 0}:${latest?.status ?? ''}`
+    if (job && state !== seen) {
+      seen = state
+      changedAt = now
+    }
+    return now - startedAt < 15_000 || now - changedAt < 5_000 ? 400 : 2000
+  }
+}
 /**
  * Runs one copilot turn to completion. The build itself is a single agent run;
  * it is collected by polling because a whole game takes minutes and every CDN
@@ -78,7 +100,7 @@ export async function arcadeCopilot(
     signal?: AbortSignal
     onStarted?: (sessionId: string) => void
     onWait?: (seconds: number) => void
-    onUpdate?: (events: CopilotActivity[]) => void
+    onUpdate?: (events: CopilotActivity[], response: string) => void
   } = {},
 ): Promise<CopilotResult> {
   const started = await arcade<{ jobId?: string; sessionId?: string }>(
@@ -89,16 +111,14 @@ export async function arcadeCopilot(
     throw new Error('The build could not be started. Please retry.')
   if (started.sessionId) options.onStarted?.(started.sessionId)
   const startedAt = Date.now()
+  const pace = copilotPollPace(startedAt)
+  let wait = pace()
   for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    await new Promise((resolve) => setTimeout(resolve, wait))
     if (options.signal?.aborted) throw new Error('Build cancelled.')
-    const job = await arcade<
-      {
-        status: 'running' | 'ready' | 'failed'
-        error?: string
-      } & Partial<CopilotResult>
-    >(`studio/copilot-jobs/${started.jobId}`)
-    options.onUpdate?.(job.events ?? [])
+    const job = await arcade<CopilotJob>(`studio/copilot-jobs/${started.jobId}`)
+    wait = pace(job)
+    options.onUpdate?.(job.events ?? [], job.response ?? '')
     if (job.status === 'ready')
       return {
         jobId: started.jobId,
