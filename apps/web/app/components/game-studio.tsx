@@ -4,6 +4,8 @@ import {
   reconcilePreviewPlayers,
 } from '../../lib/preview-players'
 import { supportsSoloPlay } from '../../lib/solo-play'
+import { errorMessage } from '../../lib/error-message'
+import { GAME_SOURCE_LIMITS, gameSourceBytes } from '@common-arcade/protocol'
 import type { SessionAccount } from '../../lib/session-client'
 import {
   invalidateStudioOverview,
@@ -707,6 +709,7 @@ export function GameStudio({
   ])
   const [computerOpen, setComputerOpen] = useState(false)
   const [copilotActivity, setCopilotActivity] = useState<CopilotActivity[]>([])
+  const [copilotReply, setCopilotReply] = useState('')
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('')
@@ -884,7 +887,7 @@ export function GameStudio({
       await fn()
     } catch (e) {
       if (!isCurrent()) return
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorMessage(e))
       setPlaying(false)
       setBrowserPlaying(false)
     } finally {
@@ -1299,10 +1302,7 @@ export function GameStudio({
     } catch (error) {
       return {
         revision: 0,
-        error:
-          error instanceof Error
-            ? error.message
-            : 'The source could not compile.',
+        error: errorMessage(error, 'The source could not compile.'),
       }
     }
   }, [compilePreview, previewDocument, testing, board])
@@ -1408,6 +1408,7 @@ export function GameStudio({
             : source
           setMessages((m) => [...m, { role: 'user', text: message }])
           setCopilotActivity([])
+          setCopilotReply('')
           const result = await arcadeCopilot(
             p.id,
             {
@@ -1424,8 +1425,10 @@ export function GameStudio({
               onWait: (seconds) => {
                 if (isCurrent()) setElapsed(seconds)
               },
-              onUpdate: (events) => {
-                if (isCurrent()) setCopilotActivity(events)
+              onUpdate: (events, response) => {
+                if (!isCurrent()) return
+                setCopilotActivity(events)
+                setCopilotReply(response)
               },
               onStarted: (sessionId) => {
                 if (isCurrent()) {
@@ -1476,6 +1479,7 @@ export function GameStudio({
             },
           ])
           setCopilotActivity([])
+          setCopilotReply('')
           setSelectedAssetId('')
           setView(assetOnly ? 'assets' : 'preview')
           setNotice(
@@ -1635,11 +1639,8 @@ export function GameStudio({
   ])
   const sourceSize = useMemo(() => {
     if (!isBrowserGame(document)) return ''
-    const bytes = document.files.reduce(
-      (total, file) => total + new TextEncoder().encode(file.content).length,
-      0,
-    )
-    return bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`
+    const bytes = gameSourceBytes(document.files)
+    return `${bytes.toLocaleString('en-US')} / ${GAME_SOURCE_LIMITS.sourceBytes.toLocaleString('en-US')} bytes`
   }, [document])
   const icon = (
     node: React.ReactNode,
@@ -1713,6 +1714,7 @@ export function GameStudio({
   }
   const agent = agents.find((item) => item.agentId === copilotId)
   const working = busy === 'copilot' || !!copilot.activeJobId
+  const liveReply = busy === 'copilot' ? copilotReply : copilot.recoveredReply
   const projectPicker = (variant: 'toolbar' | 'pill' | 'icon') => (
     <ProjectSwitcher
       variant={variant}
@@ -2127,6 +2129,11 @@ export function GameStudio({
                         </Button>
                       )}
                     </div>
+                    {!liveReadiness.liveReady && (
+                      <p className="studio-help" role="status">
+                        {liveReadiness.blockers[0]}
+                      </p>
+                    )}
                     <p className="studio-help">
                       {supportsSoloPlay(document)
                         ? 'Solo game: players open it directly in their browser, with no sign-in or live lobby.'
@@ -3150,6 +3157,12 @@ export function GameStudio({
                           onOpenCode={() => selectWorkspaceView('code')}
                           onOpenComputer={() => setComputerOpen(true)}
                         />
+                        {liveReply && (
+                          <div className="studio-message assistant">
+                            <small>{agent?.name || 'Arcade Copilot'}</small>
+                            <p>{liveReply}</p>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -3811,7 +3824,7 @@ export function GameStudio({
                     ? { type: 'html', html: compiled.html }
                     : {
                         type: 'unavailable',
-                        error: `The source could not compile: ${compiled.error} Check the entry file and local imports, or ask your copilot to fix the project.`,
+                        error: compiled.error,
                       }
                 }
                 interactive={

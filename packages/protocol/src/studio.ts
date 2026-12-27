@@ -3,6 +3,22 @@ import type { PublishedGameEconomy } from './economy.js'
 import { gameMonetizationSchema } from './economy.js'
 import type { GameManifest } from './index.js'
 
+export const GAME_SOURCE_LIMITS = Object.freeze({
+  sourceBytes: 120_000,
+  files: 60,
+})
+export const MAX_CONTROL_REQUEST_BYTES = 256 * 1024
+const MAX_GAME_METADATA_BYTES = 120_000
+const encoder = new TextEncoder()
+
+/** Count the authored bytes before JSON escaping, independently for each file. */
+export function gameSourceBytes(files: readonly { content: string }[]) {
+  return files.reduce(
+    (total, file) => total + encoder.encode(file.content).byteLength,
+    0,
+  )
+}
+
 export const gameDistributionSchema = z
   .object({
     license: z.enum([
@@ -268,12 +284,16 @@ export const browserGameDocumentSchema = z
                   !p.startsWith('/') &&
                   !p.split('/').some((s) => s === '..' || s === '.' || !s),
               ),
-            content: z.string().max(120000),
+            // Preserve the JSON Schema upper bound. The aggregate UTF-8
+            // check below also covers a single file without a second error.
+            content: z
+              .string()
+              .meta({ maxLength: GAME_SOURCE_LIMITS.sourceBytes }),
           })
           .strict(),
       )
       .min(1)
-      .max(60),
+      .max(GAME_SOURCE_LIMITS.files),
   })
   .strict()
   .superRefine((d, c) => {
@@ -321,11 +341,33 @@ export const browserGameDocumentSchema = z
         message:
           'Managed runtime entryFile must name a JavaScript file in this project.',
       })
-    if (new TextEncoder().encode(JSON.stringify(d)).byteLength > 120000)
+    const bytes = gameSourceBytes(d.files)
+    if (bytes > GAME_SOURCE_LIMITS.sourceBytes)
+      c.addIssue({
+        code: 'custom',
+        path: ['files'],
+        message: `Source files use ${bytes.toLocaleString('en-US')} bytes. The limit is ${GAME_SOURCE_LIMITS.sourceBytes.toLocaleString('en-US')} bytes (${GAME_SOURCE_LIMITS.sourceBytes / 1000} KB). Move embedded media to Project assets or reduce the code.`,
+      })
+    // Keep the previous bound on metadata. The release also copies the
+    // thumbnail into its manifest and stores the distribution separately.
+    else if (
+      encoder.encode(JSON.stringify({ ...d, files: undefined })).byteLength >
+      MAX_GAME_METADATA_BYTES
+    )
       c.addIssue({
         code: 'custom',
         message:
-          'Project source must be smaller than 120 KB. Store media as separate assets.',
+          'Game metadata exceeds 120 KB. Shorten URLs or use a smaller thumbnail.',
+      })
+    // A valid source can still expand beyond the API limit after JSON escaping.
+    else if (
+      encoder.encode(JSON.stringify({ document: d })).byteLength >
+      MAX_CONTROL_REQUEST_BYTES
+    )
+      c.addIssue({
+        code: 'custom',
+        message:
+          'The encoded project exceeds the 256 KiB request limit. Use a smaller thumbnail or move embedded media to Project assets.',
       })
   })
 export const gameDocumentSchema = z.discriminatedUnion('kind', [

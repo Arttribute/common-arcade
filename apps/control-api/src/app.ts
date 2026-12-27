@@ -40,6 +40,7 @@ import {
 } from '@common-arcade/match-worker-service'
 import {
   ARCADE_API_VERSION,
+  MAX_CONTROL_REQUEST_BYTES,
   realtimeEnvelopeSchema,
   type ProblemDetails,
 } from '@common-arcade/protocol'
@@ -350,7 +351,7 @@ export function createApp(options: ControlApiOptions = {}) {
       return context.json(response.body, response.status)
     }
   })
-  app.use('*', bodyLimit({ maxSize: 256 * 1024 }))
+  app.use('*', bodyLimit({ maxSize: MAX_CONTROL_REQUEST_BYTES }))
   if (options.logRequests !== false) app.use('*', logger())
   app.use(
     '/v1/*',

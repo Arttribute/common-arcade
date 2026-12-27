@@ -1,3 +1,4 @@
+import { GAME_SOURCE_LIMITS } from '@common-arcade/protocol'
 import { isManagedBrowserGame, type StudioProject } from '@common-arcade/studio'
 import { z } from 'zod'
 
@@ -9,8 +10,8 @@ export const liveGameEdits = z
         z
           .object({
             path: z.string().min(1).max(160),
-            find: z.string().min(1).max(120000),
-            replace: z.string().max(120000),
+            find: z.string().min(1).max(GAME_SOURCE_LIMITS.sourceBytes),
+            replace: z.string().max(GAME_SOURCE_LIMITS.sourceBytes),
           })
           .strict(),
       )
@@ -49,7 +50,7 @@ export function editLiveGame(project: StudioProject, input: unknown) {
       file.content.slice(0, index) +
       replace +
       file.content.slice(index + find.length)
-    if (file.content.length > 120000)
+    if (file.content.length > GAME_SOURCE_LIMITS.sourceBytes)
       throw new Error(`Edited file ${path} exceeds the source limit.`)
   }
   if (

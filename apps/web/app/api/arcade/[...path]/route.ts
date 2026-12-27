@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { MAX_CONTROL_REQUEST_BYTES } from '@common-arcade/protocol'
 import {
   copilotCredentialLifetimeMs,
   readSession,
@@ -64,7 +65,7 @@ async function proxy(
   const body = ['GET', 'HEAD'].includes(request.method)
     ? undefined
     : await request.text()
-  if (body && Buffer.byteLength(body) > 262144)
+  if (body && Buffer.byteLength(body) > MAX_CONTROL_REQUEST_BYTES)
     return NextResponse.json(
       { detail: 'Request is too large.' },
       { status: 413 },
