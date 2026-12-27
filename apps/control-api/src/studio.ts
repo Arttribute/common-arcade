@@ -72,6 +72,9 @@ const COPILOT_JOB_STALE_MS = 16 * 60_000
  * tool call already in progress, save the resume point and queue the next. */
 const COPILOT_HANDOFF_MARGIN_MS = 180_000
 const COPILOT_MAX_RECONNECTS = 5
+/** The shortest time between two saves of a reply that is still being written.
+ * The first words are saved at once. */
+const COPILOT_WORDS_INTERVAL_MS = 400
 type CopilotJob = StoredDocument & {
   id: string
   projectId: string
@@ -1826,16 +1829,20 @@ export function createStudioApi(
       })
       .strict()
       .parse(await c.req.json())
-    await commonsRequest(p, `/v1/agents/${encodeURIComponent(body.agentId)}`)
+    const agentCheck = commonsRequest(
+      p,
+      `/v1/agents/${encodeURIComponent(body.agentId)}`,
+    )
+    // A new conversation is only created for an agent this creator can use. An
+    // existing one is just read, so it doesn't have to wait for that check.
+    if (!body.sessionId) await agentCheck
     const sessionId =
       body.sessionId ??
       (await ensureCommonsProjectSession(p, project, body.agentId))
-    const conversation = await projectConversation(
-      p,
-      project.id,
-      body.agentId,
-      sessionId,
-    )
+    const [, conversation] = await Promise.all([
+      agentCheck,
+      projectConversation(p, project.id, body.agentId, sessionId),
+    ])
     if (conversation.record?.activeJobId) {
       const active = await store.get<CopilotJob>(
         `copilot:${p.id}`,
@@ -1993,7 +2000,9 @@ export function createStudioApi(
               ),
             ),
           }
-        : {}),
+        : job.status === 'running' && job.response
+          ? { response: job.response }
+          : {}),
       events: job.events,
       ...(job.status === 'failed' ? { error: job.error } : {}),
     })
@@ -2095,6 +2104,17 @@ export function createStudioApi(
       let after = resumed?.after ?? 0
       let finished = false
       let reconnects = 0
+      let wordsSavedAt = 0
+      // The agent may write a line, use a tool, then write again.
+      let usedTool = false
+      // Lets the studio show the reply while it is written. The finished reply
+      // is saved on its own, so a missed save here only delays some words.
+      const saveWords = async () => {
+        const words = response.trim()
+        if (!words || words === current.response) return
+        wordsSavedAt = Date.now()
+        await persist({ response: words }).catch(() => undefined)
+      }
       const request = {
         agentId: job.agentId,
         sessionId: job.sessionId,
@@ -2109,7 +2129,7 @@ export function createStudioApi(
           enabled:
             job.computerEnabled === true && job.approvalMode !== 'read-only',
         },
-        cliContext: `Common Arcade Studio project ${job.projectId}, current revision ${observedRevision}, is connected through the supplied arcade_* tools. ${projectContext} Answer questions normally and only edit when asked. Editing permission is ${job.approvalMode ?? 'automatic'}. In manual mode, writes are proposals until the user approves them. Stop after a valid proposal. Tests only apply to saved revisions. Build new games with arcade_write_live_game using browser presentation files plus a sandboxed authoritative server module. Never replace the request with a grid game. After saving, require arcade_test_game to return liveReady true. ${ASSET_GUIDANCE} Project assets: ${JSON.stringify(projectAssets)}`,
+        cliContext: `Common Arcade Studio project ${job.projectId}, current revision ${observedRevision}, is connected through the supplied arcade_* tools. ${projectContext} Only edit when asked. Answer a question straight away: do not load a skill for it, and only read the project if the answer depends on its code. Before you start on a change, tell the creator in one short sentence what you are about to do. Editing permission is ${job.approvalMode ?? 'automatic'}. In manual mode, writes are proposals until the user approves them. Stop after a valid proposal. Tests only apply to saved revisions. Build new games with arcade_write_live_game using browser presentation files plus a sandboxed authoritative server module. Never replace the request with a grid game. After saving, require arcade_test_game to return liveReady true. ${ASSET_GUIDANCE} Project assets: ${JSON.stringify(projectAssets)}`,
         // Preview-only writing is not even exposed during an ordinary build.
         // This makes authoritative hosting the default execution path rather
         // than a convention the model may accidentally ignore.
@@ -2144,18 +2164,26 @@ export function createStudioApi(
             if (typeof event.runId === 'string' && event.runId)
               runId = event.runId
             if (typeof event.seq === 'number' && event.seq <= after) continue
-            if (
+            if (event.type === 'toolStart') usedTool = true
+            else if (
               event.type === 'token' &&
               typeof event.content === 'string' &&
               (!event.phase || event.phase === 'final_answer')
-            )
+            ) {
+              if (usedTool && response.trim())
+                response = `${response.trimEnd()}\n\n`
+              usedTool = false
               response += event.content
-            else if (event.type === 'final' || event.type === 'completed') {
+              if (Date.now() - wordsSavedAt >= COPILOT_WORDS_INTERVAL_MS)
+                await saveWords()
+            } else if (event.type === 'final' || event.type === 'completed') {
               finished = true
               response = response.trim() || agentEventText(event)
             } else if (event.type === 'cli_tool_request') {
               const tool = String(event.tool ?? event.toolName ?? '')
               const requestId = String(event.requestId ?? '')
+              await saveWords()
+              usedTool = true
               await activity({
                 type: 'tool',
                 tool,

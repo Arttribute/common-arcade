@@ -709,6 +709,7 @@ export function GameStudio({
   ])
   const [computerOpen, setComputerOpen] = useState(false)
   const [copilotActivity, setCopilotActivity] = useState<CopilotActivity[]>([])
+  const [copilotReply, setCopilotReply] = useState('')
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('')
@@ -1407,6 +1408,7 @@ export function GameStudio({
             : source
           setMessages((m) => [...m, { role: 'user', text: message }])
           setCopilotActivity([])
+          setCopilotReply('')
           const result = await arcadeCopilot(
             p.id,
             {
@@ -1423,8 +1425,10 @@ export function GameStudio({
               onWait: (seconds) => {
                 if (isCurrent()) setElapsed(seconds)
               },
-              onUpdate: (events) => {
-                if (isCurrent()) setCopilotActivity(events)
+              onUpdate: (events, response) => {
+                if (!isCurrent()) return
+                setCopilotActivity(events)
+                setCopilotReply(response)
               },
               onStarted: (sessionId) => {
                 if (isCurrent()) {
@@ -1475,6 +1479,7 @@ export function GameStudio({
             },
           ])
           setCopilotActivity([])
+          setCopilotReply('')
           setSelectedAssetId('')
           setView(assetOnly ? 'assets' : 'preview')
           setNotice(
@@ -1709,6 +1714,7 @@ export function GameStudio({
   }
   const agent = agents.find((item) => item.agentId === copilotId)
   const working = busy === 'copilot' || !!copilot.activeJobId
+  const liveReply = busy === 'copilot' ? copilotReply : copilot.recoveredReply
   const projectPicker = (variant: 'toolbar' | 'pill' | 'icon') => (
     <ProjectSwitcher
       variant={variant}
@@ -3151,6 +3157,12 @@ export function GameStudio({
                           onOpenCode={() => selectWorkspaceView('code')}
                           onOpenComputer={() => setComputerOpen(true)}
                         />
+                        {liveReply && (
+                          <div className="studio-message assistant">
+                            <small>{agent?.name || 'Arcade Copilot'}</small>
+                            <p>{liveReply}</p>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

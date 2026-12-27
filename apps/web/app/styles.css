@@ -1217,7 +1217,13 @@ button:disabled {
   gap: 7px;
   font-size: 13px;
   padding: 12px 0;
-  background: var(--sunken);
+  background: linear-gradient(
+    90deg,
+    var(--ink-muted) 40%,
+    var(--line-strong) 50%,
+    var(--ink-muted) 60%
+  );
+  background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

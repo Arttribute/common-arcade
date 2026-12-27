@@ -347,6 +347,54 @@ describe('building a game in a native Commons agent session', () => {
     expect(conversation.messages[2].text).toBe(secondPrompt)
   })
 
+  it('shows the reply while the agent is still writing it', async () => {
+    stubCommons()
+    const others = globalThis.fetch
+    const encoder = new TextEncoder()
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const send = (event: unknown) =>
+      stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+    vi.stubGlobal('fetch', async (input: any, init: any) =>
+      String(input).endsWith('/v1/agents/run/stream')
+        ? new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => void (stream = controller),
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          )
+        : others(input, init),
+    )
+    const { app } = setup()
+    const { jobId } = await start(app, 'What makes a good first move?')
+    const read = async () =>
+      (
+        await app.request(`/v1/studio/copilot-jobs/${jobId}`, { headers })
+      ).json()
+    await vi.waitFor(() => expect(stream).toBeDefined())
+    expect(await read()).not.toHaveProperty('response')
+
+    send({ type: 'token', phase: 'commentary', content: 'Thinking aloud.' })
+    send({ type: 'token', content: 'I will read the rules.' })
+    await vi.waitFor(async () =>
+      expect(await read()).toMatchObject({
+        status: 'running',
+        response: 'I will read the rules.',
+      }),
+    )
+
+    // Words written after a tool start a new paragraph.
+    send({ type: 'toolStart', toolName: 'invoke_skill' })
+    send({ type: 'token', content: 'Take the centre' })
+
+    send({ type: 'token', content: ' square.' })
+    send({ type: 'final' })
+    stream.close()
+    expect(await poll(app, jobId)).toMatchObject({
+      status: 'ready',
+      response: 'I will read the rules.\n\nTake the centre square.',
+    })
+  })
+
   it('queues hosted work and completes it only through the private worker', async () => {
     stubCommons()
     const store = new MemoryDocumentStore()

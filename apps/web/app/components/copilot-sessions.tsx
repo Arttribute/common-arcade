@@ -7,7 +7,13 @@ import {
   Check,
   ChevronRight,
 } from 'lucide-react'
-import { arcade, ArcadeApiError, type CopilotActivity } from '../../lib/api'
+import {
+  arcade,
+  ArcadeApiError,
+  copilotPollPace,
+  type CopilotActivity,
+  type CopilotJob,
+} from '../../lib/api'
 import { getSessionAccount } from '../../lib/session-client'
 import { invalidateStudioOverview } from '../../lib/studio-data'
 import { errorMessage } from '../../lib/error-message'
@@ -56,6 +62,7 @@ export function useProjectCopilot(
   const [recoveredActivity, setRecoveredActivity] = useState<CopilotActivity[]>(
     [],
   )
+  const [recoveredReply, setRecoveredReply] = useState('')
   const [recoveredRevision, setRecoveredRevision] = useState(0)
   const [error, setError] = useState('')
   const [jobError, setJobError] = useState('')
@@ -155,6 +162,7 @@ export function useProjectCopilot(
     setSessionId('')
     setActiveJobId('')
     setRecoveredActivity([])
+    setRecoveredReply('')
     setRecoveredRevision(0)
     messages.current([])
     setSessions([])
@@ -169,18 +177,17 @@ export function useProjectCopilot(
     let canceled = false
     let timer: ReturnType<typeof setTimeout>
     const current = generation.current
+    const pace = copilotPollPace()
     async function poll() {
       try {
-        const job = await arcade<{
-          status: string
-          projectRevision?: number
-          events?: CopilotActivity[]
-          error?: string
-        }>(`studio/copilot-jobs/${activeJobId}`)
+        const job = await arcade<CopilotJob>(
+          `studio/copilot-jobs/${activeJobId}`,
+        )
         if (canceled || current !== generation.current) return
         setRecoveredActivity(job.events ?? [])
+        setRecoveredReply(job.response ?? '')
         if (job.status === 'running') {
-          timer = setTimeout(poll, 2000)
+          timer = setTimeout(poll, pace(job))
           return
         }
         const conversation = await arcade<Conversation>(
@@ -253,6 +260,7 @@ export function useProjectCopilot(
     loading: loading || Boolean(activeJobId),
     activeJobId,
     recoveredActivity,
+    recoveredReply,
     recoveredRevision,
     jobError,
     error,

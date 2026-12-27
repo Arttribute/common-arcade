@@ -53,6 +53,7 @@ async function render(
       setSessionId: vi.fn(),
       activeJobId: '',
       recoveredActivity: [],
+      recoveredReply: '',
       recoveredRevision: 0,
       jobError: '',
       choose: vi.fn(async () => {}),
